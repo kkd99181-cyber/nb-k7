@@ -1,7 +1,7 @@
 // 일정: 날짜 탭 + 그날 안내판(행을 펼치면 설명·길안내·연결 예약·메모)
 import { findNowNext, currentDayId } from '../core/now.js';
-import { esc, chip, eventBadge, localTime, dateLabel, bookingBadgeOf, navButtons, formatLength } from '../ui.js';
-import { memoOf } from '../state.js';
+import { esc, icon, chip, eventBadge, localTime, dateLabel, bookingBadgeOf, navButtons, formatLength, voucherBlock, dayShortLabel } from '../ui.js';
+import { memoOf, isHeard } from '../state.js';
 
 
 /** "21:00-22:30경" → ["21:00", "22:30경"], "해질 무렵" → ["17:30", "해질 무렵"] */
@@ -19,11 +19,12 @@ function guideList(ctx, ev, guide, tracks) {
   const np = ctx.nowPlaying;
   return `<ol class="tracks" aria-label="${esc(guide.title)} 오디오 가이드">${tracks.map((t, i) => {
     const on = np && np.placeId === guide.id && np.trackId === t.id;
-    return `<li><button class="track${on ? ' track--on' : ''}" type="button" data-play-place="${esc(guide.id)}" data-play-index="${i}" aria-label="${esc(t.title)} 재생${on ? '(재생 중)' : ''}">
+    const heard = isHeard(t.id);
+    return `<li class="tracks__item"><button class="track${on ? ' track--on' : ''}${heard ? ' track--heard' : ''}" type="button" data-play-place="${esc(guide.id)}" data-play-index="${i}" aria-label="${esc(t.title)} 재생${on ? '(재생 중)' : ''}${heard ? ', 들음' : ''}">
       <span class="track__n">${i + 1}</span>
-      <span class="track__main"><span class="track__title">${esc(t.title)}</span><span class="track__sub">${t.durationSec ? formatLength(t.durationSec) : ''}${t.locationHint ? ` · ${esc(t.locationHint)}` : ''}</span></span>
-      <svg class="icon" aria-hidden="true"><use href="#i-${on && np.playing ? 'pause' : 'play'}"/></svg>
-    </button></li>`;
+      <span class="track__main"><span class="track__title">${esc(t.title)}</span><span class="track__sub">${t.durationSec ? formatLength(t.durationSec) : ''}${t.locationHint ? ` · ${esc(t.locationHint)}` : ''}${heard ? ' · <b class="track__heard">들음</b>' : ''}</span></span>
+      ${icon(on && np.playing ? 'pause' : 'play')}
+    </button>${t.transcript ? `<button class="track__script" type="button" data-script-place="${esc(guide.id)}" data-script-track="${esc(t.id)}" aria-label="${esc(t.title)} 대본 보기">${icon('text')}<span>대본</span></button>` : ''}</li>`;
   }).join('')}</ol>`;
 }
 
@@ -43,16 +44,17 @@ export function board(ctx, day, { details }) {
     const memo = memoOf(ev.key);
     const guide = ctx.ix.audioByEvent?.get(ev.id);
     const tracks = guide?.tracks.filter((t) => t.file) ?? [];
+    const bookings = ev.bookingIds.map((id) => ctx.ix.bookings.get(id)).filter(Boolean);
+    const ticket = bookings.some((b) => b.voucher);
     const head = `
       <p class="board__time">${esc(main)}${sub ? `<small>${esc(sub)}</small>` : ''}${tz}</p>
       <div class="board__main">
         <p class="board__title">${esc(ev.title)}</p>
         ${ev.detail && !details ? `<p class="board__detail">${esc(ev.detail)}</p>` : ''}
-        ${badge.state !== 'plan' || memo || tracks.length ? `<p class="board__chips">${badge.state !== 'plan' ? chip(badge) : ''}${tracks.length ? `<span class="chip chip--quiet">가이드 ${tracks.length}</span>` : ''}${memo ? '<span class="chip chip--quiet">메모</span>' : ''}</p>` : ''}
+        ${badge.state !== 'plan' || memo || tracks.length || ticket ? `<p class="board__chips">${badge.state !== 'plan' ? chip(badge) : ''}${ticket ? '<span class="chip chip--quiet">티켓</span>' : ''}${tracks.length ? `<span class="chip chip--quiet">가이드 ${tracks.length}</span>` : ''}${memo ? '<span class="chip chip--quiet">메모</span>' : ''}</p>` : ''}
       </div>`;
     if (!details) return `<li class="board__row" data-when="${when}">${head}</li>`;
     const open = ctx.openRows.has(ev.key) ? ' open' : '';
-    const bookings = ev.bookingIds.map((id) => ctx.ix.bookings.get(id)).filter(Boolean);
     return `
     <li class="board__row board__row--details" data-when="${when}">
       <details data-row="${ev.key}"${open}>
@@ -61,6 +63,7 @@ export function board(ctx, day, { details }) {
           ${ev.detail ? `<p class="board__detail">${esc(ev.detail)}</p>` : ''}
           ${ev.stops.map((s) => navButtons(s, ev.kind, s.name, { small: true })).join('')}
           ${bookings.length ? `<div class="links">${bookings.map((b) => `<a class="btn btn--line btn--sm" href="#/bookings/${esc(b.id)}">${esc(b.title)} · ${bookingBadgeOf(ctx, b).label}</a>`).join('')}</div>` : ''}
+          ${voucherBlock(ctx, bookings)}
           ${guideList(ctx, ev, guide, tracks)}
           <label class="memo">
             <span class="field__label">메모(이 폰에만 저장)</span>
@@ -78,13 +81,13 @@ export function viewDays(ctx, dayId) {
   if (!day) return '<p class="empty">일정이 없어요</p>';
   const todayId = currentDayId(ctx.data, ctx.nowMs);
   const tabs = ctx.data.days.map((d) => `
-    <a class="days__item" role="tab" href="#/days/${d.id}" aria-selected="${d.id === day.id}"${d.id === todayId ? ' data-today="true"' : ''}>${d.weekday}<b>${Number(d.date.slice(8))}</b></a>`).join('');
+    <a class="days__item" role="tab" href="#/days/${d.id}" aria-selected="${d.id === day.id}"${d.id === todayId ? ' data-today="true"' : ''}>${d.weekday}<b>${Number(d.date.slice(8))}</b><span class="days__city">${esc(dayShortLabel(d))}</span></a>`).join('');
   const stayBooking = day.stay?.bookingId ? ctx.ix.bookings.get(day.stay.bookingId) : null;
   return `
   <nav class="days" role="tablist" aria-label="날짜">${tabs}</nav>
   <section class="section">
     <div class="section__head"><h2 class="section__title">${day.n}일차 · ${esc(day.title)}</h2><p class="section__aside">${dateLabel(day.date, day.weekday)}</p></div>
-    ${day.stay ? `<p class="note">숙박 <b>${esc(day.stay.name)}</b>${day.stay.nth ? ` · ${day.stay.nth}/${day.stay.total}박` : ''}${stayBooking ? ` · <a href="#/bookings/${esc(stayBooking.id)}">예약 보기</a>` : ''}</p>` : ''}
+    ${day.stay ? `<p class="note">숙박 <b>${esc(day.stay.name)}</b>${day.stay.nth ? ` · ${day.stay.nth}/${day.stay.total}박` : ''}${stayBooking ? ` · <a href="#/bookings/${esc(stayBooking.id)}">예약 보기</a>` : ''}${stayBooking?.address ? ` · <button class="link-btn" type="button" data-taxi-card="${esc(stayBooking.id)}">택시 주소</button>` : ''}</p>` : ''}
     ${board(ctx, day, { details: true })}
     ${day.notes.length ? `<div class="list">${day.notes.map((n) => `<div class="list__row"><span class="list__main"><span class="list__sub">${esc(n.label)}</span><span>${esc(n.text)}</span></span></div>`).join('')}</div>` : ''}
   </section>`;

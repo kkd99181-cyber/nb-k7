@@ -83,3 +83,11 @@
     --lift: 0 1px 0 rgb(255 255 255 / 0.04), 0 10px 24px -14px rgb(0 0 0 / 0.9);
   }
 }
+
+/* 종이 면: QR·택시 주소처럼 남에게 보여 주거나 스캐너가 읽는 화면은 다크 모드에서도 흰 감열지 + 잉크로 고정 */
+.paper {
+  color-scheme: light;
+  --tag: #ffffff; --tag-sunk: #f5f6f3;
+  --ink: #121311; --ink-2: #41443f; --ink-3: #5d6159;
+  --rule: #d3d6cf; --focus: #121311;
+}

@@ -1,7 +1,7 @@
 // 예약 · 이동(같은 탭, 위쪽 전환)
 import { bookingTotals } from '../core/money.js';
 import { formatDuration } from '../core/now.js';
-import { esc, icon, BADGE, money, moneyTotals, krwOf, fxNote, dateLabel, localTime, modeIcon, MODE_LABEL, bookingBadgeOf, linksOf, navButtons, legFrom, legTime } from '../ui.js';
+import { esc, icon, BADGE, money, moneyTotals, krwOf, fxNote, dateLabel, localTime, modeIcon, MODE_LABEL, bookingBadgeOf, linksOf, navButtons, legFrom, legTime, voucherButton, voucherSlot, copyButton, refStub } from '../ui.js';
 
 const KIND = { hotel: '숙소', flight: '항공', train: '열차', transfer: '이동', admission: '입장권' };
 const ADVANCE = {
@@ -55,7 +55,7 @@ function bookingTag(ctx, b) {
     rows += kvRow('객실', `${esc(b.room ?? '미확인')} · 조식 ${yesNo(b.breakfast, '포함', '미포함')}${b.nights ? ` · ${b.nights}박` : ''}`);
     if (b.refundability === 'nonrefundable') rows += kvRow('취소', '환불 불가');
     if (b.freeCancelUntil) rows += kvRow('무료 취소', `${dateLabel(b.freeCancelUntil)}까지`);
-    rows += kvRow('주소', esc(b.address));
+    if (b.address) rows += kvRow('주소', copyButton(b.address, { label: '주소', mono: false })); // 누르면 복사
   } else if (legs.length) {
     const first = legs[0], last = legs.at(-1);
     const at = (e) => (e.atUtc ? `${dateLabel(e.local.slice(0, 10))} ${localTime(e.atUtc, e.tz)}` : '');
@@ -80,25 +80,22 @@ function bookingTag(ctx, b) {
     rows += kvRow('추가 결제', moneyTotals(ctx, t.remaining));
   }
   if (b.notes.length) rows += kvRow('메모', b.notes.map(esc).join('<br>'));
-  const shown = b.voucher && ctx.openVouchers?.get(b.voucher);
-  const showImg = shown && shown.type.startsWith('image/');
-  // PDF 등은 복호화가 끝나면 Blob 링크(새 창이 막혔거나 늦어도 사용자가 바로 누를 수 있게)
-  const voucherCtl = !b.voucher || showImg ? ''
-    : shown ? `<a class="btn btn--sm" href="${esc(shown.url)}" target="_blank" rel="noopener" data-voucher-link="${esc(b.voucher)}">${icon('file', 'icon icon--sm')}바우처 열기</a>`
-    : `<button class="btn btn--sm" type="button" data-voucher="${esc(b.voucher)}" data-type="${esc(b.voucherType ?? '')}">${icon('file', 'icon icon--sm')}바우처 보기</button>`;
-  const links = linksOf(b.contact) + voucherCtl;
+  const links = linksOf(b.contact) + voucherButton(ctx, b);
+  // 숙소 주소: 복사 + 택시 기사에게 보여 줄 큰 카드
+  const addr = b.kind === 'hotel' && b.address ? `<div class="links"><button class="btn btn--line btn--sm" type="button" data-taxi-card="${esc(b.id)}">${icon('car', 'icon icon--sm')}택시용 크게 보기</button></div>` : '';
   return `
   <article class="tag" data-state="${badge.state}" id="b-${esc(b.id)}">
     <div class="tag__band"><span>${badge.label}</span><span class="tag__band-meta">${KIND[b.kind] ?? ''}</span></div>
     <div class="tag__body">
       <h3 class="tag__title">${esc(b.title)}</h3>
       ${rows ? `<dl class="kv">${rows}</dl>` : ''}
+      ${addr}
       ${navTo(ctx, b, legs)}
       ${links ? `<div class="links">${links}</div>` : ''}
-      <div class="voucher" data-voucher-slot="${esc(b.voucher ?? '')}"${showImg ? '' : ' hidden'}>${showImg ? `<img src="${esc(shown.url)}" alt="바우처">` : ''}</div>
+      ${voucherSlot(ctx, b)}
     </div>
     <div class="tag__perf" aria-hidden="true"></div>
-    <div class="tag__stub"><span class="tag__ref-label">예약 번호</span>${b.ref ? `<span class="tag__ref">${esc(b.ref)}</span>` : `<span class="tag__ref tag__ref--none">${b.status === 'booked' ? '미확인' : '아직 없음'}</span>`}</div>
+    ${refStub(b.ref, b.status === 'booked' ? '미확인' : '아직 없음')}
   </article>`;
 }
 
@@ -158,9 +155,10 @@ function legTag(ctx, l) {
       </div>
       ${from ? navButtons(from, 'transit', '출발지 길안내', { small: true }) : ''}
       ${l.note ? `<p class="note">${esc(l.note)}</p>` : ''}
+      ${b?.voucher ? `${voucherButton(ctx, b) ? `<div class="links">${voucherButton(ctx, b)}</div>` : ''}${voucherSlot(ctx, b)}` : ''}
     </div>
     <div class="tag__perf" aria-hidden="true"></div>
-    <div class="tag__stub"><span class="tag__ref-label">예약 번호</span>${ref ? `<span class="tag__ref">${esc(ref)}</span>` : `<span class="tag__ref tag__ref--none">${l.status === 'booked' ? '미확인' : '아직 없음'}</span>`}</div>
+    ${refStub(ref, l.status === 'booked' ? '미확인' : '아직 없음')}
   </article>`;
 }
 

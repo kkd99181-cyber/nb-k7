@@ -124,3 +124,52 @@ export function linksOf(contact) {
   if (contact.url) out.push(`<a class="btn btn--line btn--sm" href="${esc(contact.url)}" target="_blank" rel="noopener">${icon('link', 'icon icon--sm')}공식 페이지</a>`);
   return out.join('');
 }
+
+/**
+ * 바우처 버튼: 열기 전엔 [바우처 보기], PDF 등은 복호화 뒤 Blob 링크(새 창이 막혔거나 늦어도 바로 누를 수 있게),
+ * 이미지는 슬롯에 바로 보이므로 버튼 없음. 예약·이동·일정·지금 화면이 같이 쓴다.
+ */
+export function voucherButton(ctx, b, label = '바우처 보기') {
+  if (!b?.voucher) return '';
+  const shown = ctx.openVouchers?.get(b.voucher);
+  if (shown?.type.startsWith('image/')) return '';
+  return shown
+    ? `<a class="btn btn--sm" href="${esc(shown.url)}" target="_blank" rel="noopener" data-voucher-link="${esc(b.voucher)}">${icon('file', 'icon icon--sm')}${esc(label === '바우처 보기' ? '바우처 열기' : label)}</a>`
+    : `<button class="btn btn--sm" type="button" data-voucher="${esc(b.voucher)}" data-type="${esc(b.voucherType ?? '')}">${icon('file', 'icon icon--sm')}${esc(label)}</button>`;
+}
+
+/** 바우처 자리: 연 이미지는 화면 안에 표시하고 [크게 보기]·[숨기기]. 오류 문구도 여기에 넣는다 */
+export function voucherSlot(ctx, b) {
+  if (!b?.voucher) return '';
+  const shown = ctx.openVouchers?.get(b.voucher);
+  const img = shown?.type.startsWith('image/');
+  return `<div class="voucher" data-voucher-slot="${esc(b.voucher)}"${img ? '' : ' hidden'}>${img ? `
+    <button class="voucher__img" type="button" data-voucher-full="${esc(b.voucher)}" aria-label="${esc(b.title)} 바우처 크게 보기"><img src="${esc(shown.url)}" alt="${esc(b.title)} 바우처"></button>
+    <div class="links">
+      <button class="btn btn--sm" type="button" data-voucher-full="${esc(b.voucher)}">크게 보기</button>
+      <button class="btn btn--line btn--sm" type="button" data-voucher-hide="${esc(b.voucher)}">숨기기</button>
+    </div>` : ''}</div>`;
+}
+
+/** 연결된 예약들의 바우처 버튼 줄 + 자리. 2개 이상이면 버튼에 예약 이름을 붙여 구분 */
+export function voucherBlock(ctx, bookings) {
+  const list = bookings.filter((b) => b?.voucher);
+  if (!list.length) return '';
+  const many = list.length > 1;
+  const btns = list.map((b) => voucherButton(ctx, b, many ? `${b.title} 바우처` : '바우처 보기')).join('');
+  return `${btns ? `<div class="links">${btns}</div>` : ''}${list.map((b) => voucherSlot(ctx, b)).join('')}`;
+}
+
+/** 탭하면 복사되는 값(예약 번호·주소). 피드백은 버튼 안 배지만 바꾼다 */
+export const copyButton = (text, { label = '예약 번호', mono = true } = {}) => `<button class="copy" type="button" data-copy="${esc(text)}" aria-label="${esc(label)} ${esc(text)} 복사"><span class="copy__text${mono ? ' mono' : ''}">${esc(text)}</span><span class="copy__badge" aria-hidden="true">복사</span></button>`;
+
+/** 꼬리표 아래 조각: 예약 번호(있으면 복사 버튼) */
+export const refStub = (ref, none) => `<div class="tag__stub"><span class="tag__ref-label">예약 번호</span>${ref ? copyButton(ref) : `<span class="tag__ref tag__ref--none">${none}</span>`}</div>`;
+
+/** 날짜 탭에 붙일 짧은 도시 이름(데이터의 일차 제목에서만 뽑음): "A → B" → B, "A · B" → A, 그 밖엔 첫 낱말 */
+export function dayShortLabel(day) {
+  const t = String(day?.title ?? '').trim();
+  if (t.includes('→')) return t.slice(t.lastIndexOf('→') + 1).trim();
+  if (t.includes('·')) return t.slice(0, t.indexOf('·')).trim();
+  return t.split(/\s+/)[0] ?? '';
+}

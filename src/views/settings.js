@@ -23,7 +23,7 @@ export function viewSettings(ctx) {
   </section>
   <section class="section">
     <h2 class="section__title">이 폰</h2>
-    <p class="note">체크 ${c.checks}개 · 결제 완료 표시 ${c.paid}개 · 메모 ${c.memos}개가 이 폰에만 저장돼 있어요</p>
+    <p class="note">체크 ${c.checks}개 · 결제 완료 표시 ${c.paid}개 · 메모 ${c.memos}개 · 들은 오디오 ${c.heard}편이 이 폰에만 저장돼 있어요</p>
     <button class="btn btn--line" type="button" data-action="relock">비밀번호 다시 입력</button>
     <button class="btn btn--line" type="button" data-action="reset-state">이 폰의 체크·메모 지우기</button>
   </section>`;

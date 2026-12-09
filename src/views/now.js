@@ -1,6 +1,6 @@
 // 지금: 진행 중 · 다음 꼬리표 · 다음 이동 · 오늘 안내판 / 출발 전 D-day · 남은 준비
 import { findNowNext, tripPhase, dDay, currentDayId, formatDuration } from '../core/now.js';
-import { esc, chip, eventBadge, tzLabel, localTime, modeIcon, MODE_LABEL, dateLabel, BADGE, navButtons, legFrom, legTime, legTitle } from '../ui.js';
+import { esc, chip, eventBadge, tzLabel, localTime, modeIcon, MODE_LABEL, dateLabel, BADGE, navButtons, legFrom, legTime, legTitle, voucherBlock, refStub } from '../ui.js';
 import { isChecked } from '../state.js';
 import { board } from './days.js';
 
@@ -23,10 +23,8 @@ function nextTag(ctx, ev) {
   const ref = leg?.ref ?? booking?.ref;
   const stub = badge.state === 'plan' ? '' : `
     <div class="tag__perf" aria-hidden="true"></div>
-    <div class="tag__stub">
-      <span class="tag__ref-label">예약 번호</span>
-      ${ref ? `<span class="tag__ref">${esc(ref)}</span>` : `<span class="tag__ref tag__ref--none">${badge.state === 'open' ? '아직 없음' : '미확인'}</span>`}
-    </div>`;
+    ${refStub(ref, badge.state === 'open' ? '아직 없음' : '미확인')}`;
+  const tickets = voucherBlock(ctx, ev.bookingIds.map((id) => ctx.ix.bookings.get(id)));
   return `
   <article class="tag" data-state="${badge.state}" aria-label="다음 일정">
     <div class="tag__band"><span>${badge.label}</span><span class="tag__band-meta">다음</span></div>
@@ -40,6 +38,7 @@ function nextTag(ctx, ev) {
         <p class="tag__countdown">${formatDuration(ev.startUtc - ctx.nowMs)}<small>남음</small></p>
       </div>
       ${fields.length ? `<dl class="tag__fields">${fields.map(([k, v]) => `<div class="field"><dt class="field__label">${k}</dt><dd class="field__value">${esc(v)}</dd></div>`).join('')}</dl>` : ''}
+      ${tickets}
     </div>
     ${target ? `<div class="tag__actions">${navButtons(target, depart ? 'transit' : ev.kind, depart ? '출발지 길안내' : '길안내')}</div>` : ''}
     ${stub}
@@ -55,12 +54,14 @@ function nowCard(ctx, ev, next) {
   const leg = ev.legRole === 'depart' ? ctx.ix.legs.get(ev.legIds[0]) : null;
   const endTz = leg?.to.tz ?? ev.tz;
   const stop = leg ? null : ev.stops[0];
+  const tickets = voucherBlock(ctx, ev.bookingIds.map((id) => ctx.ix.bookings.get(id)));
   return `
   <div class="now" aria-label="지금 일정">
     <p class="now__time">${localTime(ev.endUtc, endTz)}<small>${endTz === ev.tz ? '까지' : `${tzLabel(ctx, endTz)} 도착`}</small></p>
     <p class="now__title">${esc(ev.title)}</p>
     <p class="now__meta">${esc(ev.timeLabel ?? '')}${ev.stops[0] ? ` · ${esc(ev.stops[0].name)}` : ''}</p>
     ${stop ? `<div class="now__nav">${navButtons(stop, ev.kind, '길안내', { small: true })}</div>` : ''}
+    ${tickets ? `<div class="now__tickets">${tickets}</div>` : ''}
   </div>`;
 }
 
@@ -120,11 +121,15 @@ export function viewNow(ctx) {
     const mv = nextMove(ctx, next);
     if (mv) parts.push(`<section class="section">${mv}</section>`);
   }
-  if (phase === 'before') parts.push(prepList(ctx));
+  if (phase === 'before') {
+    // 내용(사전 캐시·오디오 보관 상태)은 화면을 그린 뒤 main.js가 비동기로 채운다
+    parts.push(`<section class="section"><h2 class="section__title">오프라인 준비</h2><div class="sum" id="offline-ready" aria-live="polite"><p class="note">확인 중</p></div></section>`);
+    parts.push(prepList(ctx));
+  }
   if (phase === 'after') parts.push('<p class="empty">여행이 끝났어요. 수고했어요</p>');
   const day = ctx.ix.days.get(currentDayId(ctx.data, ctx.nowMs));
   if (day && phase !== 'after') {
-    parts.push(`<section class="section"><div class="section__head"><h2 class="section__title">${phase === 'before' ? '첫날' : '오늘'} · ${esc(day.title)}</h2><a class="section__aside" href="#/days/${day.id}">${dateLabel(day.date, day.weekday)}</a></div>${board(ctx, day, { details: false })}</section>`);
+    parts.push(`<section class="section"><div class="section__head"><h2 class="section__title">${phase === 'before' ? '첫날' : '오늘'} · ${esc(day.title)}</h2><a class="section__aside" href="#/days/${day.id}">${dateLabel(day.date, day.weekday)}</a></div>${board(ctx, day, { details: true })}</section>`);
   }
   return parts.join('');
 }

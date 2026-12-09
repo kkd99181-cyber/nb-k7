@@ -1,6 +1,46 @@
 // 현지에서 낼 돈: 날짜순 항목 + 결제 완료 체크(폰별) + 통화별·원화 합계 + 확인 필요
-import { onSiteSummary } from '../core/money.js';
-import { esc, icon, money, moneyTotals, krwOf, dateLabel } from '../ui.js';
+import { onSiteSummary, convertFx, parseAmount, formatMoney } from '../core/money.js';
+import { esc, icon, money, moneyTotals, krwOf, dateLabel, fxNote } from '../ui.js';
+
+// 환율 계산기 입력 상태: 모듈 메모리에만(주기적으로 다시 그려도 유지, 잠그면 main.js가 비움)
+export const calc = { cur: null, dir: 'toKRW', input: '' };
+export const resetCalc = () => Object.assign(calc, { cur: null, dir: 'toKRW', input: '' });
+
+/** 계산 결과 한 줄(입력할 때 이 부분만 바꿔 끼운다) */
+export function calcResult(data) {
+  const cur = calc.cur ?? Object.keys(data.fx.toKRW)[0];
+  const r = convertFx(parseAmount(calc.input), cur, calc.dir, data.fx);
+  if (!calc.input.trim()) return '<span class="calc__hint">금액을 넣으면 바로 바꿔 보여 줘요</span>';
+  if (!r) return '<span class="calc__hint">숫자만 넣어 주세요</span>';
+  return `<b>${r.currency === 'KRW' ? `약 ${r.minor.toLocaleString('ko-KR')}원` : `약 ${formatMoney(r.minor, r.currency, data.fx.digits)}`}</b>`;
+}
+
+function calculator(ctx) {
+  const curs = Object.keys(ctx.data.fx.toKRW);
+  if (!curs.length) return '';
+  if (!curs.includes(calc.cur)) calc.cur = curs[0];
+  const toKRW = calc.dir === 'toKRW';
+  const rate = ctx.data.fx.toKRW[calc.cur];
+  return `
+  <section class="section">
+    <h2 class="section__title">환율 계산</h2>
+    <div class="sum calc">
+      <div class="calc__top">
+        ${curs.length > 1 ? `<div class="seg calc__cur" role="group" aria-label="통화">${curs.map((c) => `<button class="seg__item" type="button" data-fx-cur="${esc(c)}" aria-pressed="${c === calc.cur}">${esc(c)}</button>`).join('')}</div>` : ''}
+        <button class="btn btn--line btn--sm calc__dir" type="button" data-fx-dir aria-label="계산 방향 바꾸기, 지금 ${toKRW ? `${esc(calc.cur)}에서 원` : `원에서 ${esc(calc.cur)}`}">${toKRW ? `${esc(calc.cur)} → 원` : `원 → ${esc(calc.cur)}`}</button>
+      </div>
+      <label class="field-input">
+        <span class="field__label">${toKRW ? `${esc(calc.cur)} 금액` : '원화 금액'}</span>
+        <span class="calc__row">
+          <input class="input" id="fx-in" data-fx-input type="text" inputmode="decimal" autocomplete="off" enterkeyhint="done" value="${esc(calc.input)}">
+          <button class="btn btn--line btn--sm" type="button" data-fx-clear>지우기</button>
+        </span>
+      </label>
+      <p class="calc__out" id="fx-out" aria-live="polite">${calcResult(ctx.data)}</p>
+      <p class="note">1 ${esc(calc.cur)} = ${rate.toLocaleString('ko-KR')}원 · ${esc(fxNote(ctx))}</p>
+    </div>
+  </section>`;
+}
 
 const checkRow = (ctx, p, checked) => {
   const m = money(ctx, p.amountMinor, p.currency);
@@ -21,6 +61,7 @@ export function viewMoney(ctx) {
   const missing = s.due.filter((p) => p.amountMinor == null).length;
   const cash = ctx.data.cashPlanning;
   return `
+  ${calculator(ctx)}
   <section class="section">
     <div class="list">
       ${s.due.length ? s.due.map((p) => checkRow(ctx, p, false)).join('') : '<p class="list__row note">현지에서 낼 돈이 없어요</p>'}

@@ -3,6 +3,7 @@
 // - 캐시 이름은 서비스 워커와 같은 규칙(`trip:<경로>:audio`). 앱 갱신으로 지워지지 않고, 같은 공개 이름이면 다시 받지 않는다.
 import { decryptAsset, verifyAsset } from './data.js';
 import { formatLength as fmt } from './ui.js';
+import { isHeard, setHeard } from './state.js';
 
 const audio = () => document.getElementById('audio');
 const bar = () => document.getElementById('player');
@@ -14,6 +15,9 @@ let index = -1;
 let url = null;        // 지금 트랙의 Blob URL
 let token = 0;         // 트랙 변경·닫기·잠금 때 증가 → 늦게 끝난 복호화 결과는 버림
 let onChange = () => {};
+let onScript = () => {};
+const RATES = [1, 1.15, 1.25];
+let rate = 1;          // 재생 속도: 트랙을 바꿔도 유지
 
 export const nowPlaying = () => (index >= 0 ? { placeId: place?.id, trackId: queue[index]?.id, playing: !audio().paused } : null);
 
@@ -67,6 +71,7 @@ async function load(i, autoplay = true) {
     if (my !== token) { URL.revokeObjectURL(next); return; } // 그사이 다른 트랙·닫기·잠금
     const el = audio();
     el.src = next;
+    el.defaultPlaybackRate = rate; el.playbackRate = rate; // src를 바꾸면 속도가 기본값으로 돌아간다
     releaseUrl();
     url = next;
     setMeta(t);
@@ -91,6 +96,27 @@ export const prev = () => {
   if (el.currentTime > 3 || index === 0) { el.currentTime = 0; return undefined; }
   return load(index - 1);
 };
+/** 앞뒤로 sec초 이동(처음·끝을 넘지 않음) */
+export function skip(sec) {
+  const el = audio();
+  if (!el.src || !Number.isFinite(el.duration)) return;
+  el.currentTime = Math.min(Math.max(0, el.currentTime + sec), el.duration);
+}
+/** 재생 속도 1× → 1.15× → 1.25× → 1× */
+function cycleRate() {
+  rate = RATES[(RATES.indexOf(rate) + 1) % RATES.length];
+  const el = audio();
+  el.defaultPlaybackRate = rate; el.playbackRate = rate;
+  renderBar(); syncPosition();
+}
+/** 끝까지 또는 90% 이상 들으면 이 폰에 '들음'으로 기록(한 번만) */
+function markHeard() {
+  const el = audio();
+  const t = queue[index];
+  if (!t || isHeard(t.id)) return;
+  if (el.ended || (el.duration > 0 && el.currentTime / el.duration >= 0.9)) { setHeard(t.id, true); onChange(); }
+}
+
 export function toggle() {
   const el = audio();
   if (!el.src) return;
@@ -128,8 +154,8 @@ function bindMediaSession() {
   set('previoustrack', () => prev());
   set('nexttrack', () => next());
   set('seekto', (d) => { if (Number.isFinite(d.seekTime)) audio().currentTime = d.seekTime; });
-  set('seekbackward', (d) => { audio().currentTime = Math.max(0, audio().currentTime - (d.seekOffset || 10)); });
-  set('seekforward', (d) => { audio().currentTime = Math.min(audio().duration || 0, audio().currentTime + (d.seekOffset || 10)); });
+  set('seekbackward', (d) => skip(-(d.seekOffset || 10)));
+  set('seekforward', (d) => skip(d.seekOffset || 10));
 }
 function syncPosition() {
   const el = audio();
@@ -152,10 +178,18 @@ function renderBar(state = null, message = '') {
   if (!t) { b.hidden = true; b.innerHTML = ''; onChange(); return; }
   b.hidden = false;
   const playing = !el.paused;
+  const rateLabel = `${rate}×`;
   b.innerHTML = `
-    <div class="player__info">
-      <p class="player__title">${esc(t.title)}</p>
-      <p class="player__sub">${state === 'loading' ? '여는 중' : state === 'error' ? `<span class="lock__error">${esc(message)}</span>` : `${esc(place?.title ?? '')} · ${index + 1}/${queue.length}${t.locationHint ? ` · ${esc(t.locationHint)}` : ''}`}</p>
+    <div class="player__head">
+      <div class="player__info">
+        <p class="player__title">${esc(t.title)}</p>
+        <p class="player__sub">${state === 'loading' ? '여는 중' : state === 'error' ? `<span class="lock__error">${esc(message)}</span>` : `${esc(place?.title ?? '')} · ${index + 1}/${queue.length}${t.locationHint ? ` · ${esc(t.locationHint)}` : ''}`}</p>
+      </div>
+      <div class="player__tools">
+        ${t.transcript ? `<button class="player__btn player__btn--sm" type="button" data-p="script" aria-label="대본 보기">${ico('text')}</button>` : ''}
+        <button class="player__btn player__btn--sm player__rate" type="button" data-p="rate" aria-label="재생 속도 ${rate}배, 눌러서 바꾸기">${rateLabel}</button>
+        <button class="player__btn player__btn--sm" type="button" data-p="close" aria-label="재생 막대 닫기">${ico('close')}</button>
+      </div>
     </div>
     <div class="player__seek">
       <span class="player__time" id="p-cur">${fmt(el.currentTime)}</span>
@@ -163,12 +197,13 @@ function renderBar(state = null, message = '') {
       <span class="player__time" id="p-dur">${fmt(el.duration)}</span>
     </div>
     <div class="player__ctrls">
+      <button class="player__btn" type="button" data-p="back10" aria-label="10초 뒤로" ${Number.isFinite(el.duration) ? '' : 'disabled'}>${ico('back10')}</button>
       <button class="player__btn" type="button" data-p="prev" aria-label="이전 트랙">${ico('prev')}</button>
       ${state === 'error'
         ? `<button class="player__btn player__btn--main" type="button" data-p="retry" aria-label="다시 시도">${ico('retry')}</button>`
         : `<button class="player__btn player__btn--main" type="button" data-p="toggle" aria-label="${playing ? '일시정지' : '재생'}" ${state === 'loading' ? 'disabled' : ''}>${ico(playing ? 'pause' : 'play')}</button>`}
       <button class="player__btn" type="button" data-p="next" aria-label="다음 트랙" ${index >= queue.length - 1 ? 'disabled' : ''}>${ico('next')}</button>
-      <button class="player__btn" type="button" data-p="close" aria-label="재생 막대 닫기">${ico('close')}</button>
+      <button class="player__btn" type="button" data-p="fwd10" aria-label="10초 앞으로" ${Number.isFinite(el.duration) ? '' : 'disabled'}>${ico('fwd10')}</button>
     </div>`;
   onChange();
 }
@@ -183,15 +218,16 @@ function tick() {
   if (dur) dur.textContent = fmt(el.duration);
 }
 
-/** 한 번만: 공유 오디오 요소·막대 이벤트 연결. changed: 막대 상태가 바뀔 때(화면 목록의 재생 표시 갱신용) */
-export function setupPlayer({ changed } = {}) {
+/** 한 번만: 공유 오디오 요소·막대 이벤트 연결. changed: 막대 상태가 바뀔 때(화면 목록의 재생 표시 갱신용), script: 대본 보기 */
+export function setupPlayer({ changed, script } = {}) {
   onChange = changed ?? onChange;
+  onScript = script ?? onScript;
   const el = audio();
-  el.addEventListener('timeupdate', () => { tick(); syncPosition(); });
-  el.addEventListener('loadedmetadata', () => { tick(); syncPosition(); });
+  el.addEventListener('timeupdate', () => { tick(); syncPosition(); markHeard(); });
+  el.addEventListener('loadedmetadata', () => { tick(); syncPosition(); renderBar(); }); // 길이를 알면 10초 이동 버튼을 켠다
   el.addEventListener('play', () => { renderBar(); syncPosition(); });
   el.addEventListener('pause', () => { renderBar(); syncPosition(); });
-  el.addEventListener('ended', () => { if (index < queue.length - 1) load(index + 1); else renderBar(); });
+  el.addEventListener('ended', () => { markHeard(); if (index < queue.length - 1) load(index + 1); else renderBar(); });
   bar().addEventListener('click', (e) => {
     const a = e.target.closest('[data-p]')?.dataset.p;
     if (a === 'toggle') toggle();
@@ -199,6 +235,10 @@ export function setupPlayer({ changed } = {}) {
     if (a === 'next') next();
     if (a === 'close') stop();
     if (a === 'retry') load(index);
+    if (a === 'back10') skip(-10);
+    if (a === 'fwd10') skip(10);
+    if (a === 'rate') cycleRate();
+    if (a === 'script' && queue[index]) onScript(place, queue[index]);
   });
   bar().addEventListener('input', (e) => { if (e.target.id === 'p-seek') el.currentTime = Number(e.target.value); });
   bindMediaSession();

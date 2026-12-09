@@ -1,14 +1,15 @@
-// 앱 셸: 잠금 → 데이터 → 해시 라우팅 → 화면 렌더 + 화면 안 조작(체크·결제·메모·바우처·설정)
+// 앱 셸: 잠금 → 데이터 → 해시 라우팅 → 화면 렌더 + 화면 안 조작(체크·결제·메모·바우처·복사·계산기·설정) + 공용 시트(바우처·택시 주소·대본·검색)
 import { openWithStoredKey, openWithPassword, openAsset, clearKey, forgetKey, OpenError } from './data.js';
 import { setupServiceWorker } from './sw-client.js';
 import { findNowNext, tripPhase } from './core/now.js';
 import { wallClock } from './core/tz.js';
-import { esc, index, tzLabel } from './ui.js';
-import { setChecked, setPaid, setMemo, paidSet, resetAll } from './state.js';
+import { esc, icon, index, tzLabel, copyButton } from './ui.js';
+import { setChecked, setPaid, setMemo, memoOf, paidSet, resetAll } from './state.js';
+import { searchAll } from './core/search.js';
 import { viewNow } from './views/now.js';
 import { viewDays } from './views/days.js';
 import { viewBookings, viewMoves } from './views/bookings.js';
-import { viewMoney } from './views/money.js';
+import { viewMoney, calc, calcResult, resetCalc } from './views/money.js';
 import { viewCheck } from './views/check.js';
 import { viewSettings } from './views/settings.js';
 import { setupPlayer, playPlace, stop as stopAudio, nowPlaying, audioStatus, downloadAll } from './audio.js';
@@ -33,11 +34,120 @@ let lastRoute = null;
 const openRows = new Set(); // 펼친 일정 행(다시 그려도 유지)
 const openVouchers = new Map(); // 연 바우처: 공개 이름 → { url(Blob), type }. 같은 화면에서 다시 그려도 유지
 
-/** 연 바우처의 Blob URL 해제(화면 이탈·잠금·페이지 종료) */
+let pendingRow = null;   // 검색에서 고른 일정 행: 화면을 그린 뒤 그 행으로 스크롤
+let searchQuery = '';
+
+/** 연 바우처의 Blob URL 해제(화면 이탈·잠금·페이지 종료). 그 이미지를 띄운 시트도 함께 닫는다 */
 function releaseVouchers() {
+  if (sheetKind === 'voucher') closeSheet();
   for (const v of openVouchers.values()) URL.revokeObjectURL(v.url);
   openVouchers.clear();
   session++;
+}
+
+// ── 공용 시트: 전체 화면. 열려 있는 동안 뒤 화면은 inert, Esc·닫기로 닫고 원래 포커스로 돌아감 ──
+let sheetKind = null;
+let sheetReturn = null;
+const BEHIND = ['.appbar', '#view', '.tabbar', '#player', '#update'];
+const closeBtn = '<button class="sheet__close" type="button" data-sheet-close aria-label="닫기">' + icon('close') + '</button>';
+
+function openSheet(kind, html, { paper = false, focus = null } = {}) {
+  if (!sheetKind) sheetReturn = document.activeElement;
+  sheetKind = kind;
+  const panel = $('sheet-panel');
+  panel.className = `sheet__panel${paper ? ' paper' : ''}`;
+  panel.innerHTML = html;
+  $('sheet').hidden = false;
+  document.body.classList.add('sheet-open');
+  for (const sel of BEHIND) { const el = document.querySelector(sel); if (el) el.inert = true; }
+  (focus ? $(focus) : panel).focus({ preventScroll: true });
+}
+function closeSheet() {
+  if (!sheetKind) return;
+  sheetKind = null;
+  $('sheet').hidden = true;
+  $('sheet-panel').innerHTML = ''; // 이미지·대본·검색 결과를 화면에 남기지 않음
+  document.body.classList.remove('sheet-open');
+  for (const sel of BEHIND) { const el = document.querySelector(sel); if (el) el.inert = false; }
+  if (sheetReturn?.isConnected) sheetReturn.focus({ preventScroll: true });
+  sheetReturn = null;
+}
+const sheetHead = (title) => `<div class="sheet__bar"><h2 class="sheet__title" id="sheet-title">${esc(title)}</h2>${closeBtn}</div>`;
+
+function showVoucherFull(name) {
+  const v = openVouchers.get(name);
+  if (!v) return;
+  const b = data.bookings.find((x) => x.voucher === name);
+  openSheet('voucher', `${sheetHead(`${b?.title ?? ''} 바우처`)}<div class="sheet__body sheet__body--image"><img src="${esc(v.url)}" alt="${esc(b?.title ?? '')} 바우처"></div>`, { paper: true });
+}
+
+function showTaxi(id) {
+  const b = ix.bookings.get(id);
+  if (!b?.address) return;
+  openSheet('taxi', `${sheetHead('택시 기사님께 보여 주세요')}
+    <div class="sheet__body taxi">
+      <p class="taxi__name">${esc(b.title)}</p>
+      <p class="taxi__addr">${esc(b.address)}</p>
+      ${b.contact?.phone ? `<p class="taxi__phone">${esc(b.contact.phone)}</p>` : ''}
+      <div class="links">${copyButton(b.address, { label: '주소', mono: false })}</div>
+    </div>`, { paper: true });
+}
+
+function showScript(p, t) {
+  if (!t?.transcript) return;
+  const paras = t.transcript.split(/\n{2,}/).map((x) => `<p>${esc(x.trim())}</p>`).join('');
+  openSheet('script', `${sheetHead(t.title)}<div class="sheet__body script"><p class="note">${esc(p?.title ?? '')}${t.locationHint ? ` · ${esc(t.locationHint)}` : ''}</p>${paras}</div>`);
+}
+
+const KIND_LABEL = { event: '일정', booking: '예약', audio: '오디오', check: '준비' };
+function searchResults() {
+  if (!searchQuery.trim()) return '<p class="note">일정 · 예약 · 메모 · 오디오 가이드 · 준비 항목에서 찾아요</p>';
+  const list = searchAll(data, searchQuery, memoOf);
+  if (!list.length) return '<p class="note">찾는 항목이 없어요. 낱말을 줄여 보세요</p>';
+  return `<ul class="list results">${list.map((r) => `<li><button class="list__row results__item" type="button" data-go="${r.kind}" data-go-id="${esc(r.bookingId ?? r.id)}"${r.dayId ? ` data-go-day="${esc(r.dayId)}"` : ''}${r.key ? ` data-go-key="${esc(r.key)}"` : ''}>
+    <span class="list__main"><span class="list__title">${esc(r.title)}</span><span class="list__sub">${esc(r.sub)}</span></span><span class="chip chip--quiet">${KIND_LABEL[r.kind]}</span></button></li>`).join('')}</ul>`;
+}
+function openSearch() {
+  if (locked || !data) return;
+  openSheet('search', `<div class="sheet__bar"><h2 class="sr-only" id="sheet-title">검색</h2>
+    <label class="sheet__search"><span class="sr-only">검색어</span>${icon('search')}<input class="input" id="search-in" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="일정·예약·메모 검색" value="${esc(searchQuery)}"></label>${closeBtn}</div>
+    <div class="sheet__body" id="search-out" aria-live="polite">${searchResults()}</div>`, { focus: 'search-in' });
+}
+/** 검색 결과로 이동: 일정은 그날 화면에서 그 행을 펼쳐 보여 주고, 예약은 그 꼬리표로 */
+function go(btn) {
+  const { go: kind, goId, goDay, goKey } = btn.dataset;
+  closeSheet();
+  let hash = '#/check';
+  if (kind === 'booking') hash = `#/bookings/${goId}`;
+  else if (goDay) { hash = `#/days/${goDay}`; if (goKey) { openRows.add(goKey); pendingRow = goKey; } }
+  if (location.hash === hash) { render(); afterNavigate(); } else location.hash = hash;
+}
+function afterNavigate() {
+  if (pendingRow) {
+    const row = [...document.querySelectorAll('details[data-row]')].find((d) => d.dataset.row === pendingRow);
+    pendingRow = null;
+    if (row) { row.scrollIntoView({ block: 'center' }); row.querySelector('summary')?.focus({ preventScroll: true }); return; }
+  }
+  if (!location.hash.match(/^#\/bookings\/./)) scrollTo(0, 0);
+}
+
+/** 복사: Clipboard API, 안 되면(iOS 일부·http) 임시 입력칸 선택 복사. 버튼 안 배지만 1.8초 바꾼다 */
+async function copyFrom(btn) {
+  const text = btn.dataset.copy;
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;opacity:0;top:0';
+    document.body.append(ta); ta.select();
+    try { ok = document.execCommand('copy'); } catch { ok = false; }
+    ta.remove();
+  }
+  const badge = btn.querySelector('.copy__badge');
+  if (!badge) return;
+  badge.textContent = ok ? '복사됨' : '복사 안 됨';
+  btn.classList.toggle('copy--done', ok);
+  clearTimeout(btn._t);
+  btn._t = setTimeout(() => { badge.textContent = '복사'; btn.classList.remove('copy--done'); }, 1800);
 }
 
 function route() {
@@ -63,7 +173,8 @@ function render() {
   const ctx = { data, ix, nowMs, paid: paidSet(), openRows, openVouchers, nowPlaying: nowPlaying() };
   $('appbar-meta').textContent = `${w.m}월 ${w.d}일 ${w.time} ${tzLabel(ctx, tz)}`;
   $('view').innerHTML = r.render(ctx, arg);
-  if (name === 'settings') { showVersion(); showAudioStatus(); }
+  if (name === 'settings') showVersion();
+  if ($('audio-dl') || $('offline-ready')) showAudioStatus();
   if (name === 'bookings' && arg) (document.getElementById(`b-${arg}`) ?? document.getElementById(arg))?.scrollIntoView({ block: 'start' });
   if (name === 'days') document.querySelector('.days__item[aria-selected="true"]')?.scrollIntoView({ inline: 'center', block: 'nearest' });
 }
@@ -86,7 +197,10 @@ function bindViewEvents() {
     else if (t.dataset.paid) { setPaid(t.dataset.paid, t.checked); render(); }
   });
   // 메모는 입력할 때마다 바로 저장한다(앱이 곧바로 닫히거나 새로고침돼도 남도록)
-  view.addEventListener('input', (e) => { if (e.target.dataset.memo) setMemo(e.target.dataset.memo, e.target.value); });
+  view.addEventListener('input', (e) => {
+    if (e.target.dataset.memo) setMemo(e.target.dataset.memo, e.target.value);
+    if ('fxInput' in e.target.dataset) { calc.input = e.target.value; $('fx-out').innerHTML = calcResult(data); } // 결과 줄만 바꿈(입력칸 유지)
+  });
   view.addEventListener('toggle', (e) => {
     const key = e.target.dataset?.row;
     if (key) { if (e.target.open) openRows.add(key); else openRows.delete(key); }
@@ -94,6 +208,33 @@ function bindViewEvents() {
   view.addEventListener('click', async (e) => {
     const v = e.target.closest('[data-voucher]');
     if (v) return showVoucher(v);
+    const vf = e.target.closest('[data-voucher-full]');
+    if (vf) return showVoucherFull(vf.dataset.voucherFull);
+    const vh = e.target.closest('[data-voucher-hide]');
+    if (vh) {
+      const name = vh.dataset.voucherHide;
+      const had = openVouchers.get(name);
+      if (had) { URL.revokeObjectURL(had.url); openVouchers.delete(name); }
+      return render();
+    }
+    const cp = e.target.closest('[data-copy]');
+    if (cp) return copyFrom(cp);
+    const tx = e.target.closest('[data-taxi-card]');
+    if (tx) return showTaxi(tx.dataset.taxiCard);
+    const sc = e.target.closest('[data-script-track]');
+    if (sc) {
+      const p = data.audio.places.find((x) => x.id === sc.dataset.scriptPlace);
+      return showScript(p, p?.tracks.find((t) => t.id === sc.dataset.scriptTrack));
+    }
+    const fx = e.target.closest('[data-fx-cur], [data-fx-dir], [data-fx-clear]');
+    if (fx) {
+      if (fx.dataset.fxCur) calc.cur = fx.dataset.fxCur;
+      if ('fxDir' in fx.dataset) calc.dir = calc.dir === 'toKRW' ? 'fromKRW' : 'toKRW';
+      if ('fxClear' in fx.dataset) calc.input = '';
+      render();
+      if (!('fxCur' in fx.dataset)) $('fx-in')?.focus();
+      return;
+    }
     const tr = e.target.closest('[data-play-place]');
     if (tr) {
       const p = data.audio.places.find((x) => x.id === tr.dataset.playPlace);
@@ -108,7 +249,7 @@ function bindViewEvents() {
     if (!a) return;
     if (a.dataset.action === 'relock') await lockApp('first');
     if (a.dataset.action === 'audio-dl') return runDownload();
-    if (a.dataset.action === 'reset-state' && confirm('이 폰의 체크, 결제 완료 표시, 메모를 모두 지울까요?')) { resetAll(); render(); }
+    if (a.dataset.action === 'reset-state' && confirm('이 폰의 체크, 결제 완료 표시, 메모, 오디오 들음 표시를 모두 지울까요?')) { resetAll(); render(); }
     if (a.dataset.action === 'check-update') {
       const status = $('update-status');
       status.textContent = '확인 중';
@@ -140,7 +281,9 @@ async function showVoucher(btn) {
     render();
   } catch (err) {
     if (token !== session || locked) return;
-    const slot = btn.closest('.tag')?.querySelector('[data-voucher-slot]');
+    // 예약·이동 꼬리표, 펼친 일정 행, 지금 카드 어디서 눌렀든 같은 범위의 그 바우처 자리에 오류 표시
+    const scope = btn.closest('.tag, .board__more, .now') ?? $('view');
+    const slot = [...scope.querySelectorAll('[data-voucher-slot]')].find((x) => x.dataset.voucherSlot === btn.dataset.voucher);
     if (slot) { slot.innerHTML = `<p class="lock__error">${esc(err.message ?? '바우처를 열지 못했어요')}</p>`; slot.hidden = false; }
   } finally {
     btn.disabled = false;
@@ -150,17 +293,42 @@ async function showVoucher(btn) {
 const kb = (n) => (!n ? '0KB' : n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
 let downloading = false;
 
-/** 설정 화면의 오디오 내려받기 상태(비동기로 채움) */
+/** 사전 캐시에 든 바우처 수(서비스 워커가 설치될 때 받아 둠) */
+async function voucherCache() {
+  const names = [...new Set(data.bookings.map((b) => b.voucher).filter(Boolean))];
+  const hits = globalThis.caches ? await Promise.all(names.map((n) => caches.match(n).catch(() => null))) : [];
+  return { count: names.length, have: hits.filter(Boolean).length, app: !!navigator.serviceWorker?.controller };
+}
+
+/** 지금 화면(출발 전)의 오프라인 준비 카드 */
+function offlineHtml(s, v) {
+  const done = s.done ?? s.have;
+  const audioAll = !s.count || done === s.count;
+  const appReady = v.app && v.have === v.count;
+  return `
+    <div class="sum__row"><span class="sum__label">앱·바우처</span><span class="sum__value">${appReady ? `준비됨${v.count ? ` · 바우처 ${v.have}/${v.count}건` : ''}` : v.app ? `바우처 ${v.have}/${v.count}건` : '아직 설치 전'}</span></div>
+    ${s.count ? `<div class="sum__row"><span class="sum__label">오디오 가이드</span><span class="sum__value">${done}/${s.count}편 · ${kb(s.bytes ?? s.haveBytes)} / ${kb(s.total)}</span></div>` : ''}
+    ${appReady && audioAll ? '<p class="note"><b>모두 준비됨</b> · 비행기 모드에서도 쓸 수 있어요</p>'
+      : `${appReady ? '' : '<p class="note">와이파이에서 앱을 한 번 닫았다가 다시 열면 받아 둬요</p>'}${audioAll ? '' : `<button class="btn" type="button" data-action="audio-dl" ${downloading ? 'disabled' : ''}>${downloading ? '받는 중' : s.failed ? '다시 시도' : '오디오 전체 내려받기'}</button>`}`}`;
+}
+
+const lastStatus = { audio: '', offline: '' }; // 다시 그릴 때 '확인 중'으로 깜박이지 않게 마지막 내용을 먼저 넣는다
+
+/** 오디오 내려받기 상태: 설정 화면과 지금 화면(출발 전) 카드를 함께 채움(비동기) */
 async function showAudioStatus(progress) {
-  const box = $('audio-dl');
-  if (!box || !data) return;
+  if (!data) return;
+  for (const [id, k] of [['audio-dl', 'audio'], ['offline-ready', 'offline']]) if ($(id) && lastStatus[k] && !progress) $(id).innerHTML = lastStatus[k];
   const s = progress ?? await audioStatus(data);
-  if (!$('audio-dl') || locked) return;
+  const v = $('offline-ready') ? await voucherCache() : null;
+  if (locked || !data) return;
+  if (v && $('offline-ready')) $('offline-ready').innerHTML = lastStatus.offline = offlineHtml(s, v);
+  const box = $('audio-dl');
+  if (!box) return;
   if (!s.count) { box.innerHTML = '<p class="note">오디오 가이드 준비 중이에요. 트랙이 생기면 여기서 한 번에 받아요</p>'; return; }
   const all = s.have === s.count || s.done === s.count;
   const done = s.done ?? s.have;
   const bytes = s.bytes ?? s.haveBytes;
-  box.innerHTML = `
+  box.innerHTML = lastStatus.audio = `
     <div class="sum__row"><span class="sum__label">트랙</span><span class="sum__value">${done}/${s.count}개 · ${kb(bytes)} / ${kb(s.total)}</span></div>
     <progress max="${s.count}" value="${done}" aria-label="내려받기 진행"></progress>
     ${s.failed ? `<p class="lock__error">${s.failed}개를 ${s.noSpace ? '저장하지 못했어요(폰 저장 공간 부족). 공간을 비운 뒤' : '받지 못했어요. 와이파이에서'} 다시 시도하세요</p>` : ''}
@@ -187,6 +355,10 @@ async function runDownload() {
 /** 명시적 잠금: 메모리 데이터·키·바우처와 저장 키를 모두 지우고 잠금 화면 */
 async function lockApp(reason) {
   locked = true;
+  closeSheet(); // 바우처·대본·검색 결과를 화면에서 지움
+  searchQuery = ''; pendingRow = null;
+  resetCalc();
+  lastStatus.audio = lastStatus.offline = '';
   stopAudio(); // 재생 중지·Blob 해제·진행 중 복호화 무효화
   releaseVouchers();
   data = null;
@@ -208,9 +380,20 @@ function boot(d) {
   if (booted) return;
   booted = true;
   bindViewEvents();
-  setupPlayer({ changed: () => { if (!locked && !typing()) render(); } });
+  setupPlayer({ changed: () => { if (!locked && !typing()) render(); }, script: (p, t) => { if (!locked) showScript(p, t); } });
   addEventListener('pagehide', releaseVouchers);
-  addEventListener('hashchange', () => { if (locked) return; render(); $('view').focus({ preventScroll: true }); if (!location.hash.match(/^#\/bookings\/./)) scrollTo(0, 0); });
+  addEventListener('hashchange', () => { if (locked) return; render(); $('view').focus({ preventScroll: true }); afterNavigate(); });
+  $('search-btn').addEventListener('click', openSearch);
+  const sheet = $('sheet');
+  sheet.addEventListener('click', (e) => {
+    if (e.target.closest('[data-sheet-close]')) return closeSheet();
+    const cp = e.target.closest('[data-copy]');
+    if (cp) return copyFrom(cp);
+    const g = e.target.closest('[data-go]');
+    if (g) return go(g);
+  });
+  sheet.addEventListener('input', (e) => { if (e.target.id === 'search-in') { searchQuery = e.target.value; $('search-out').innerHTML = searchResults(); } });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetKind) closeSheet(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !typing()) render(); });
   setInterval(() => { if (!typing()) render(); }, 30 * 1000);
 }

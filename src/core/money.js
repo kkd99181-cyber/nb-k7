@@ -70,3 +70,18 @@ export function bookingTotals(payments, paidLocal = new Set()) {
   }
   return { total, paid, remaining, unknownAmount, unknownStatus };
 }
+
+/**
+ * 오프라인 환율 계산(앱 데이터의 고정 환율). amount는 사람이 입력한 금액(소수 가능).
+ * toKRW: 외화 → 원, fromKRW: 원 → 외화. 결과는 최소화폐단위 { minor, currency }, 계산할 수 없으면 null
+ */
+export function convertFx(amount, currency, direction, fx) {
+  const rate = fx.toKRW?.[currency];
+  if (!Number.isFinite(amount) || amount < 0 || !rate) return null;
+  if (direction === 'toKRW') return { minor: Math.round(amount * rate), currency: 'KRW' };
+  const d = fx.digits?.[currency] ?? 2;
+  return { minor: Math.round((amount / rate) * 10 ** d), currency };
+}
+
+/** 입력 문자열 → 숫자("1,234.5" 허용). 비었거나 숫자가 아니면 NaN */
+export const parseAmount = (s) => (/^\s*[\d,]*\.?\d*\s*$/.test(s ?? '') && /\d/.test(s) ? Number(String(s).replace(/[,\s]/g, '')) : NaN);
