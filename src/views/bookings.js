@@ -11,10 +11,32 @@ const ADVANCE = {
 const PLAN = { candidate: '후보', selected: '정함' };
 
 export const segTabs = (current) => `
-  <nav class="seg" aria-label="예약과 이동">
+  <nav class="seg seg--travel" aria-label="예약과 이동, 바우처">
     <a class="seg__item" href="#/bookings"${current === 'bookings' ? ' aria-current="page"' : ''}>예약</a>
     <a class="seg__item" href="#/moves"${current === 'moves' ? ' aria-current="page"' : ''}>이동</a>
+    <a class="seg__item" href="#/vouchers"${current === 'vouchers' ? ' aria-current="page"' : ''}>바우처</a>
   </nav>`;
+
+/** 예약 본문을 거치지 않고 날짜와 출발 순서로 표를 찾는다. */
+export function viewVouchers(ctx) {
+  const tickets = ctx.data.bookings.filter((b) => b.voucher).map((b) => {
+    const local = ctx.ix.legs.get(b.legIds?.[0])?.from.local ?? b.entryLocal;
+    return { b, date: local?.slice(0, 10) || b.date || b.checkIn, time: local?.slice(11, 16) ?? '' };
+  }).sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999') || (a.time || '99').localeCompare(b.time || '99'));
+  return `${segTabs('vouchers')}
+  <section class="section">
+    <h2 class="section__title">바우처 ${tickets.length}건</h2>
+    ${tickets.length ? `<ul class="list">${tickets.map(({ b, date, time }) => `
+      <li class="list__row ticket">
+        <a class="list__main" href="#/bookings/${esc(b.id)}">
+          <span class="list__sub">${date ? dateLabel(date) : '날짜 미정'} ${esc(time)} · ${KIND[b.kind] ?? '예약'}</span>
+          <span class="list__title">${esc(b.title)}</span>
+        </a>
+        ${voucherButton(ctx, b, '보기', `${b.title} 바우처 보기`)}
+        ${voucherSlot(ctx, b)}
+      </li>`).join('')}</ul>` : '<p class="empty">등록된 바우처가 없어요</p>'}
+  </section>`;
+}
 
 const kvRow = (k, v) => (v ? `<dt>${k}</dt><dd>${v}</dd>` : '');
 const yesNo = (v, yes, no) => (v == null ? '미확인' : v ? yes : no);
@@ -114,7 +136,7 @@ export function viewBookings(ctx) {
     ${line('총액', t.total, true)}
     ${line('선결제', t.paid)}
     ${line('남은 결제', t.remaining)}
-    <div class="sum__row"><span class="sum__label">확인 필요</span><span class="sum__value">금액 미확인 ${t.unknownAmount}건 · 결제 상태 미확인 ${t.unknownStatus}건</span></div>
+    <div class="sum__row"><span class="sum__label">확인 필요</span><span class="sum__value">금액 미확인 ${t.unknownAmount}건<small>결제 상태 미확인 ${t.unknownStatus}건</small></span></div>
     <div class="sum__row"><span class="sum__label">미예약</span><span class="sum__value">${open}건</span></div>
     <p class="note">같은 결제를 여러 예약이 나눠 써도 한 번만 더했어요 · ${fxNote(ctx)}</p>
   </section>

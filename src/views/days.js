@@ -49,7 +49,7 @@ export function board(ctx, day, { details }) {
     const head = `
       <p class="board__time">${esc(main)}${sub ? `<small>${esc(sub)}</small>` : ''}${tz}</p>
       <div class="board__main">
-        <p class="board__title">${esc(ev.title)}</p>
+        <p class="board__title">${when === 'now' ? '<span class="sr-only">진행 중 </span>' : ''}${esc(ev.title)}</p>
         ${ev.detail && !details ? `<p class="board__detail">${esc(ev.detail)}</p>` : ''}
         ${badge.state !== 'plan' || memo || tracks.length || ticket ? `<p class="board__chips">${badge.state !== 'plan' ? chip(badge) : ''}${ticket ? '<span class="chip chip--quiet">티켓</span>' : ''}${tracks.length ? `<span class="chip chip--quiet">가이드 ${tracks.length}</span>` : ''}${memo ? '<span class="chip chip--quiet">메모</span>' : ''}</p>` : ''}
       </div>`;
@@ -61,9 +61,9 @@ export function board(ctx, day, { details }) {
         <summary>${head}</summary>
         <div class="board__more">
           ${ev.detail ? `<p class="board__detail">${esc(ev.detail)}</p>` : ''}
+          ${voucherBlock(ctx, bookings)}
           ${ev.stops.map((s) => navButtons(s, ev.kind, s.name, { small: true })).join('')}
           ${bookings.length ? `<div class="links">${bookings.map((b) => `<a class="btn btn--line btn--sm" href="#/bookings/${esc(b.id)}">${esc(b.title)} · ${bookingBadgeOf(ctx, b).label}</a>`).join('')}</div>` : ''}
-          ${voucherBlock(ctx, bookings)}
           ${guideList(ctx, ev, guide, tracks)}
           <label class="memo">
             <span class="field__label">메모(이 폰에만 저장)</span>

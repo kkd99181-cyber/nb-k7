@@ -27,10 +27,10 @@ function nextTag(ctx, ev) {
   const tickets = voucherBlock(ctx, ev.bookingIds.map((id) => ctx.ix.bookings.get(id)));
   return `
   <article class="tag" data-state="${badge.state}" aria-label="다음 일정">
-    <div class="tag__band"><span>${badge.label}</span><span class="tag__band-meta">다음</span></div>
+    <div class="tag__band"><span>다음 일정</span><span class="tag__band-meta">${badge.state === 'plan' ? '' : badge.label}</span></div>
     <div class="tag__body">
-      ${route ? `<p class="tag__route">${route}</p>` : ''}
       <h2 class="tag__dest">${esc(dest)}</h2>
+      ${route ? `<p class="tag__route">${route}</p>` : ''}
       <div class="tag__when">
         ${ev.approx && ev.timeLabel
           ? `<p class="tag__time tag__time--label">${esc(ev.timeLabel)}<small>${tzLabel(ctx, ev.tz)}</small></p>`
@@ -99,9 +99,9 @@ function prepList(ctx) {
   const top = [...todo].sort((a, b) => (a.due ?? '9999').localeCompare(b.due ?? '9999')).slice(0, 3);
   return `
   <section class="section">
-    <div class="section__head"><h2 class="section__title">남은 준비 ${todo.length}개</h2><a class="section__aside" href="#/check">전체 보기</a></div>
+    <div class="section__head"><h2 class="section__title">남은 준비 ${todo.length}개</h2><a class="section__aside" href="#/check/remaining">남은 항목 보기</a></div>
     ${top.length ? `<div class="list">${top.map((c) => `
-      <a class="list__row" href="#/check">
+      <a class="list__row" href="#/check/item-${esc(c.id)}">
         <span class="list__main"><span class="list__title">${esc(c.title)}</span><span class="list__sub">${esc(c.groupLabel)}${c.due ? ` · ${dateLabel(c.due)}까지` : ''}</span></span>
       </a>`).join('')}</div>` : '<p class="empty">준비를 모두 마쳤어요</p>'}
   </section>`;
@@ -113,7 +113,11 @@ export function viewNow(ctx) {
   const parts = [];
   if (phase === 'before') {
     const n = dDay(ctx.data, ctx.nowMs);
-    parts.push(`<section class="section"><div class="dday"><p class="dday__num">D-${n}</p><p class="dday__text">출발까지</p></div></section>`);
+    const days = ctx.data.days;
+    parts.push(`<section class="section"><div class="dday">
+      <div><p class="dday__text">출발까지</p><p class="dday__num">${n === 0 ? '오늘' : `D-${n}`}</p></div>
+      ${days.length ? `<a class="dday__dates" href="#/days"><span>${dateLabel(days[0].date)} – ${dateLabel(days.at(-1).date)}</span><b>${days.length}일 일정 보기</b></a>` : ''}
+    </div></section>`);
   }
   if (phase === 'during') parts.push(`<section class="section">${nowCard(ctx, current, next)}</section>`);
   if (next) parts.push(`<section class="section">${nextTag(ctx, next)}</section>`);

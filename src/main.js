@@ -8,7 +8,7 @@ import { setChecked, setPaid, setMemo, memoOf, paidSet, resetAll } from './state
 import { searchAll } from './core/search.js';
 import { viewNow } from './views/now.js';
 import { viewDays } from './views/days.js';
-import { viewBookings, viewMoves } from './views/bookings.js';
+import { viewBookings, viewMoves, viewVouchers } from './views/bookings.js';
 import { viewMoney, calc, calcResult, resetCalc } from './views/money.js';
 import { viewCheck } from './views/check.js';
 import { viewSettings } from './views/settings.js';
@@ -20,9 +20,10 @@ const ROUTES = {
   now: { title: '지금', tab: 'now', render: (ctx) => viewNow(ctx) },
   days: { title: '일정', tab: 'days', render: (ctx, arg) => viewDays(ctx, arg) },
   bookings: { title: '예약', tab: 'bookings', render: (ctx) => viewBookings(ctx) },
+  vouchers: { title: '바우처', tab: 'bookings', render: viewVouchers },
   moves: { title: '이동', tab: 'bookings', render: (ctx) => viewMoves(ctx) },
-  money: { title: '현지에서 낼 돈', tab: 'money', render: (ctx) => viewMoney(ctx) },
-  check: { title: '준비', tab: 'check', render: (ctx) => viewCheck(ctx) },
+  money: { title: '낼 돈', tab: 'money', render: (ctx) => viewMoney(ctx) },
+  check: { title: '준비', tab: 'check', render: viewCheck },
   settings: { title: '설정', tab: null, render: (ctx) => viewSettings(ctx) },
 };
 
@@ -110,7 +111,7 @@ function searchResults() {
 function openSearch() {
   if (locked || !data) return;
   openSheet('search', `<div class="sheet__bar"><h2 class="sr-only" id="sheet-title">검색</h2>
-    <label class="sheet__search"><span class="sr-only">검색어</span>${icon('search')}<input class="input" id="search-in" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="일정·예약·메모 검색" value="${esc(searchQuery)}"></label>${closeBtn}</div>
+    <label class="sheet__search"><span class="sr-only">검색어</span>${icon('search')}<input class="input" id="search-in" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="일정·예약·가이드 검색" value="${esc(searchQuery)}"></label>${closeBtn}</div>
     <div class="sheet__body" id="search-out" aria-live="polite">${searchResults()}</div>`, { focus: 'search-in' });
 }
 /** 검색 결과로 이동: 일정은 그날 화면에서 그 행을 펼쳐 보여 주고, 예약은 그 꼬리표로 */
@@ -118,17 +119,36 @@ function go(btn) {
   const { go: kind, goId, goDay, goKey } = btn.dataset;
   closeSheet();
   let hash = '#/check';
-  if (kind === 'booking') hash = `#/bookings/${goId}`;
+  if (kind === 'check') hash = `#/check/item-${goId}`;
+  else if (kind === 'booking') hash = `#/bookings/${goId}`;
   else if (goDay) { hash = `#/days/${goDay}`; if (goKey) { openRows.add(goKey); pendingRow = goKey; } }
-  if (location.hash === hash) { render(); afterNavigate(); } else location.hash = hash;
+  if (location.hash === hash) { render(true); afterNavigate(); } else location.hash = hash;
 }
 function afterNavigate() {
   if (pendingRow) {
     const row = [...document.querySelectorAll('details[data-row]')].find((d) => d.dataset.row === pendingRow);
     pendingRow = null;
-    if (row) { row.scrollIntoView({ block: 'center' }); row.querySelector('summary')?.focus({ preventScroll: true }); return; }
+    if (row) {
+      const head = row.querySelector('summary');
+      head.scrollIntoView({ block: 'center' });
+      head.focus({ preventScroll: true });
+      return;
+    }
   }
-  if (!location.hash.match(/^#\/bookings\/./)) scrollTo(0, 0);
+  const { name, arg } = route();
+  if (name === 'check' && arg?.startsWith('item-')) {
+    const input = [...document.querySelectorAll('[data-check]')].find((el) => el.dataset.check === arg.slice(5));
+    if (input) {
+      input.closest('.check').scrollIntoView({ block: 'center' });
+      input.focus({ preventScroll: true });
+      return;
+    }
+  }
+  if (name === 'bookings' && arg) {
+    const target = document.getElementById(`b-${arg}`) ?? (arg.startsWith('grp-') && document.getElementById(arg));
+    if (target) { target.scrollIntoView({ block: 'start' }); return; }
+  }
+  scrollTo(0, 0);
 }
 
 /** 복사: Clipboard API, 안 되면(iOS 일부·http) 임시 입력칸 선택 복사. 버튼 안 배지만 1.8초 바꾼다 */
@@ -155,7 +175,7 @@ function route() {
   return { name: ROUTES[name] ? name : 'now', arg };
 }
 
-function render() {
+function render(navigating = false) {
   if (locked || !data) return;
   const nowMs = Date.now();
   const { name, arg } = route();
@@ -172,11 +192,17 @@ function render() {
   const w = wallClock(nowMs, tz);
   const ctx = { data, ix, nowMs, paid: paidSet(), openRows, openVouchers, nowPlaying: nowPlaying() };
   $('appbar-meta').textContent = `${w.m}월 ${w.d}일 ${w.time} ${tzLabel(ctx, tz)}`;
+  const dayScroll = navigating ? null : document.querySelector('.days')?.scrollLeft;
   $('view').innerHTML = r.render(ctx, arg);
   if (name === 'settings') showVersion();
   if ($('audio-dl') || $('offline-ready')) showAudioStatus();
-  if (name === 'bookings' && arg) (document.getElementById(`b-${arg}`) ?? document.getElementById(arg))?.scrollIntoView({ block: 'start' });
-  if (name === 'days') document.querySelector('.days__item[aria-selected="true"]')?.scrollIntoView({ inline: 'center', block: 'nearest' });
+  if (name === 'days') {
+    const selected = document.querySelector('.days__item[aria-selected="true"]');
+    if (selected) {
+      const strip = selected.parentElement;
+      strip.scrollLeft = dayScroll ?? (selected.offsetLeft - (strip.clientWidth - selected.offsetWidth) / 2);
+    }
+  }
 }
 
 /** 입력 중(메모)에는 주기적 다시 그리기를 건너뛴다 */
@@ -282,7 +308,7 @@ async function showVoucher(btn) {
   } catch (err) {
     if (token !== session || locked) return;
     // 예약·이동 꼬리표, 펼친 일정 행, 지금 카드 어디서 눌렀든 같은 범위의 그 바우처 자리에 오류 표시
-    const scope = btn.closest('.tag, .board__more, .now') ?? $('view');
+    const scope = btn.closest('.tag, .board__more, .now, .ticket') ?? $('view');
     const slot = [...scope.querySelectorAll('[data-voucher-slot]')].find((x) => x.dataset.voucherSlot === btn.dataset.voucher);
     if (slot) { slot.innerHTML = `<p class="lock__error">${esc(err.message ?? '바우처를 열지 못했어요')}</p>`; slot.hidden = false; }
   } finally {
@@ -377,12 +403,13 @@ function boot(d) {
   lastRoute = null;
   document.body.classList.remove('locked');
   render();
+  afterNavigate();
   if (booted) return;
   booted = true;
   bindViewEvents();
   setupPlayer({ changed: () => { if (!locked && !typing()) render(); }, script: (p, t) => { if (!locked) showScript(p, t); } });
   addEventListener('pagehide', releaseVouchers);
-  addEventListener('hashchange', () => { if (locked) return; render(); $('view').focus({ preventScroll: true }); afterNavigate(); });
+  addEventListener('hashchange', () => { if (locked) return; render(true); $('view').focus({ preventScroll: true }); afterNavigate(); });
   $('search-btn').addEventListener('click', openSearch);
   const sheet = $('sheet');
   sheet.addEventListener('click', (e) => {
@@ -395,7 +422,7 @@ function boot(d) {
   sheet.addEventListener('input', (e) => { if (e.target.id === 'search-in') { searchQuery = e.target.value; $('search-out').innerHTML = searchResults(); } });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetKind) closeSheet(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !typing()) render(); });
-  setInterval(() => { if (!typing()) render(); }, 30 * 1000);
+  setInterval(() => { if (!sheetKind && !typing()) render(); }, 30 * 1000);
 }
 
 /** 비밀번호 화면. reason: first | changed */

@@ -61,17 +61,17 @@ export function viewMoney(ctx) {
   const missing = s.due.filter((p) => p.amountMinor == null).length;
   const cash = ctx.data.cashPlanning;
   return `
-  ${calculator(ctx)}
   <section class="section">
     <div class="list">
-      ${s.due.length ? s.due.map((p) => checkRow(ctx, p, false)).join('') : '<p class="list__row note">현지에서 낼 돈이 없어요</p>'}
       <div class="total">
         <span class="total__label">남은 합계</span>
         <span class="total__value">${moneyTotals(ctx, s.totals)}<small>${krw != null && Object.keys(s.totals).some((c) => c !== 'KRW') ? `약 ${krw.toLocaleString('ko-KR')}원 · ` : ''}환율 기준 ${dateLabel(ctx.data.fx.asOf)}${missing ? ` · 금액 미확인 ${missing}건 제외` : ''}</small></span>
       </div>
+      ${s.due.length ? s.due.map((p) => checkRow(ctx, p, false)).join('') : '<p class="list__row note">현지에서 낼 돈이 없어요</p>'}
     </div>
     ${ctx.data.fx.confirmed ? '' : '<p class="note"><span class="flag">임시 환율</span> 원화 환산은 참고용이에요</p>'}
   </section>
+  ${calculator(ctx)}
   ${s.unknown.length ? `
   <section class="section">
     <div class="section__head"><h2 class="section__title">확인 필요 ${s.unknown.length}</h2><p class="section__aside">합계에 넣지 않음</p></div>
