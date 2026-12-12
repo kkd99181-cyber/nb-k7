@@ -18,6 +18,10 @@ export function viewSettings(ctx) {
     <p class="note" id="update-status" role="status"></p>
   </section>
   <section class="section">
+    <h2 class="section__title">오프라인 보관</h2>
+    <div class="sum" id="offline-ready" aria-live="polite"><p class="note">확인 중</p></div>
+  </section>
+  <section class="section">
     <h2 class="section__title">오디오 가이드</h2>
     <div id="audio-dl" class="sum" aria-live="polite"><p class="note">확인 중</p></div>
   </section>

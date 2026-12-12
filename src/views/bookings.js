@@ -1,7 +1,8 @@
 // 예약 · 이동(같은 탭, 위쪽 전환)
 import { bookingTotals } from '../core/money.js';
-import { formatDuration } from '../core/now.js';
-import { esc, icon, BADGE, money, moneyTotals, krwOf, fxNote, dateLabel, localTime, modeIcon, MODE_LABEL, bookingBadgeOf, linksOf, navButtons, legFrom, legTime, voucherButton, voucherSlot, copyButton, refStub } from '../ui.js';
+import { formatDuration, findNowNext, tripPhase } from '../core/now.js';
+import { wallClock } from '../core/tz.js';
+import { esc, icon, BADGE, money, moneyTotals, krwOf, fxNote, dateLabel, localTime, modeIcon, MODE_LABEL, bookingBadgeOf, linksOf, navButtons, legFrom, legTime, voucherButton, voucherSlot, copyButton, refStub, item, longDate } from '../ui.js';
 
 const KIND = { hotel: '숙소', flight: '항공', train: '열차', transfer: '이동', admission: '입장권' };
 const ADVANCE = {
@@ -9,32 +10,71 @@ const ADVANCE = {
   weather_dependent: '날씨 보고 결정', no_ticket_for_store: '입장권 필요 없음', not_usually_needed_for_regular_service: '보통 사전 예약 불필요',
 };
 const PLAN = { candidate: '후보', selected: '정함' };
+const GROUP_ICON = { hotel: 'hotel', flight: 'plane', train: 'train', admission: 'museum' };
+const GROUP_SUB = { hotel: '체크인 · 주소 · 연락처', flight: '편명 · 터미널 · 현지 시각', train: '경로 · 예매 상태', admission: '관람 시각 · 티켓' };
 
-export const segTabs = (current) => `
-  <nav class="seg seg--travel" aria-label="예약과 이동, 바우처">
-    <a class="seg__item" href="#/bookings"${current === 'bookings' ? ' aria-current="page"' : ''}>예약</a>
-    <a class="seg__item" href="#/moves"${current === 'moves' ? ' aria-current="page"' : ''}>이동</a>
-    <a class="seg__item" href="#/vouchers"${current === 'vouchers' ? ' aria-current="page"' : ''}>바우처</a>
+/** 예약 탭 위쪽 전환: 티켓(바우처) · 이동 · 전체 */
+export const segTabs = (current, ctx) => `
+  <nav class="seg seg--travel" aria-label="티켓, 이동, 전체 예약">
+    <a class="seg__item" href="#/vouchers"${current === 'vouchers' ? ' aria-current="page"' : ''}>티켓 ${ctx.data.bookings.filter((b) => b.voucher).length}</a>
+    <a class="seg__item" href="#/moves"${current === 'moves' ? ' aria-current="page"' : ''}>이동 ${ctx.data.legs.length}</a>
+    <a class="seg__item" href="#/bookings/all"${current === 'bookings' ? ' aria-current="page"' : ''}>전체 ${ctx.data.bookings.length}</a>
   </nav>`;
 
-/** 예약 본문을 거치지 않고 날짜와 출발 순서로 표를 찾는다. */
+const TICKET_ICON = { admission: 'museum', train: 'train', transfer: 'train', flight: 'plane', hotel: 'hotel' };
+const TICKET_WORD = { admission: '입장권', train: '승차권', transfer: '승차권', flight: '탑승권', hotel: '예약서' };
+
+/** 오늘 현지 날짜(여행 중엔 그날 일정의 시간대, 그 밖엔 한국) */
+function todayDate(ctx) {
+  const { current, next } = findNowNext(ctx.data.events, ctx.nowMs);
+  const tz = current?.tz ?? (tripPhase(ctx.data, ctx.nowMs) === 'during' ? next?.tz : null) ?? ctx.data.trip.homeTz;
+  return wallClock(ctx.nowMs, tz).date;
+}
+
+/**
+ * 티켓: 예약 본문을 거치지 않고 오늘·다음 티켓을 먼저 꺼낸다. 날짜와 출발 순서.
+ * 이미 탄 열차(도착 시각 지남)와 날짜가 지난 티켓은 아래 접힌 목록으로.
+ */
 export function viewVouchers(ctx) {
+  const today = todayDate(ctx);
   const tickets = ctx.data.bookings.filter((b) => b.voucher).map((b) => {
-    const local = ctx.ix.legs.get(b.legIds?.[0])?.from.local ?? b.entryLocal;
-    return { b, date: local?.slice(0, 10) || b.date || b.checkIn, time: local?.slice(11, 16) ?? '' };
+    const leg = ctx.ix.legs.get(b.legIds?.[0]);
+    const lastLeg = ctx.ix.legs.get(b.legIds?.at(-1));
+    const local = leg?.from.local ?? b.entryLocal;
+    const date = local?.slice(0, 10) || b.date || b.checkIn;
+    const past = lastLeg?.to.atUtc ? lastLeg.to.atUtc < ctx.nowMs : (date ?? '9999') < today;
+    return { b, date, time: local?.slice(11, 16) ?? '', past, leg };
   }).sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999') || (a.time || '99').localeCompare(b.time || '99'));
-  return `${segTabs('vouchers')}
-  <section class="section">
-    <h2 class="section__title">바우처 ${tickets.length}건</h2>
-    ${tickets.length ? `<ul class="list">${tickets.map(({ b, date, time }) => `
-      <li class="list__row ticket">
-        <a class="list__main" href="#/bookings/${esc(b.id)}">
-          <span class="list__sub">${date ? dateLabel(date) : '날짜 미정'} ${esc(time)} · ${KIND[b.kind] ?? '예약'}</span>
-          <span class="list__title">${esc(b.title)}</span>
+  if (!tickets.length) return `${segTabs('vouchers', ctx)}<p class="empty">등록된 티켓·바우처가 없어요</p>`;
+  const live = tickets.filter((t) => !t.past);
+  const past = tickets.filter((t) => t.past);
+  const [first, ...rest] = live;
+  const what = (t) => `${t.time ? `${t.time} ` : ''}${t.leg ? '출발' : t.b.kind === 'admission' ? '입장' : ''}`.trim();
+  const weekday = (date) => ctx.data.days.find((d) => d.date === date)?.weekday;
+  const row = (t) => `
+      <li class="tix">
+        <a class="tix__main" href="#/bookings/${esc(t.b.id)}">
+          <span class="tix__date">${t.date ? `<b>${Number(t.date.slice(8))}</b>${weekday(t.date) ? `${weekday(t.date)}요일` : dateLabel(t.date)}` : '<b>—</b>미정'}</span>
+          <span class="item__main"><span class="item__title">${esc(t.b.title)}</span><span class="item__sub">${t.date ? `${dateLabel(t.date)} ` : ''}${esc(what(t))}</span></span>
         </a>
-        ${voucherButton(ctx, b, '보기', `${b.title} 바우처 보기`)}
-        ${voucherSlot(ctx, b)}
-      </li>`).join('')}</ul>` : '<p class="empty">등록된 바우처가 없어요</p>'}
+        ${voucherButton(ctx, t.b, '보기', `${t.b.title} ${TICKET_WORD[t.b.kind] ?? '티켓'} 보기`, 'btn btn--soft btn--sm')}
+        ${voucherSlot(ctx, t.b)}
+      </li>`;
+  const featured = first ? `
+    <p class="label">${first.date === today ? (first.leg ? '곧 타는 열차' : '오늘 사용하는 티켓') : first.date && first.date > today && tripPhase(ctx.data, ctx.nowMs) === 'before' ? '첫 티켓' : '다음 티켓'}</p>
+    <article class="card ticket-card">
+      <div class="ticket-card__top">
+        <p class="status">${icon(TICKET_ICON[first.b.kind] ?? 'ticket', 'icon icon--sm')}${TICKET_WORD[first.b.kind] ?? '티켓'}</p>
+        <a class="ticket-card__title" href="#/bookings/${esc(first.b.id)}">${esc(first.b.title)}</a>
+        <p class="hero__sub">${first.date ? longDate(first.date, weekday(first.date)) : '날짜 미정'}${what(first) ? ` · ${esc(what(first))}` : ''}</p>
+      </div>
+      <div class="stub">${voucherButton(ctx, first.b, `${TICKET_WORD[first.b.kind] ?? '티켓'} 보기`, '', 'btn btn--lg btn--block')}${voucherSlot(ctx, first.b)}</div>
+    </article>` : '<p class="empty">남은 티켓이 없어요</p>';
+  return `${segTabs('vouchers', ctx)}
+  <section class="section" aria-label="티켓">
+    ${featured}
+    ${rest.length ? `<p class="label">다음 티켓</p><ul class="tixes">${rest.map(row).join('')}</ul>` : ''}
+    ${past.length ? `<details class="more-past"><summary class="btn btn--soft btn--block">사용일 지난 티켓 ${past.length}장</summary><ul class="tixes">${past.map(row).join('')}</ul></details>` : ''}
   </section>`;
 }
 
@@ -131,7 +171,7 @@ export function viewBookings(ctx) {
   const groups = [['hotel', '숙소'], ['flight', '항공'], ['train', '열차·이동'], ['admission', '입장권']];
   const byKind = (k) => ctx.data.bookings.filter((b) => (k === 'train' ? b.kind === 'train' || b.kind === 'transfer' : b.kind === k));
   return `
-  ${segTabs('bookings')}
+  ${segTabs('bookings', ctx)}
   <section class="sum" aria-label="예약 합계">
     ${line('총액', t.total, true)}
     ${line('선결제', t.paid)}
@@ -140,7 +180,7 @@ export function viewBookings(ctx) {
     <div class="sum__row"><span class="sum__label">미예약</span><span class="sum__value">${open}건</span></div>
     <p class="note">같은 결제를 여러 예약이 나눠 써도 한 번만 더했어요 · ${fxNote(ctx)}</p>
   </section>
-  <nav class="links" aria-label="예약 종류로 이동">${groups.filter(([k]) => byKind(k).length).map(([k, label]) => `<a class="btn btn--line btn--sm" href="#/bookings/grp-${k}">${label} ${byKind(k).length}</a>`).join('')}</nav>
+  <nav class="items" aria-label="예약 종류로 이동">${groups.filter(([k]) => byKind(k).length).map(([k, label]) => item({ href: `#/bookings/grp-${k}`, tile: GROUP_ICON[k], title: `${label} ${byKind(k).length}건`, sub: GROUP_SUB[k] })).join('')}</nav>
   ${groups.map(([k, label]) => {
     const list = byKind(k);
     return list.length ? `<section class="section" id="grp-${k}"><h2 class="section__title">${label} ${list.length}</h2>${list.map((b) => bookingTag(ctx, b)).join('')}</section>` : '';
@@ -192,7 +232,7 @@ export function viewMoves(ctx) {
   const dayOf = (date) => ctx.data.days.find((d) => d.date === date);
   const open = legs.filter((l) => l.status !== 'booked').length;
   return `
-  ${segTabs('moves')}
+  ${segTabs('moves', ctx)}
   <p class="note">구간 ${legs.length}개 · <b>미예약 ${open}개</b> · 시각은 모두 그 장소의 현지 시각</p>
   ${[...groups].map(([date, list]) => `
     <section class="section">

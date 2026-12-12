@@ -1,30 +1,34 @@
-// 앱 셸: 잠금 → 데이터 → 해시 라우팅 → 화면 렌더 + 화면 안 조작(체크·결제·메모·바우처·복사·계산기·설정) + 공용 시트(바우처·택시 주소·대본·검색)
+// 앱 셸: 잠금 → 데이터 → 해시 라우팅 → 화면 렌더 + 화면 안 조작(체크·결제·메모·바우처·복사·계산기·설정) + 공용 시트(바우처·택시 주소·대본·가이드·열차 상세·검색)
 import { openWithStoredKey, openWithPassword, openAsset, clearKey, forgetKey, OpenError } from './data.js';
 import { setupServiceWorker } from './sw-client.js';
-import { findNowNext, tripPhase } from './core/now.js';
-import { wallClock } from './core/tz.js';
-import { esc, icon, index, tzLabel, copyButton } from './ui.js';
+import { formatDuration } from './core/now.js';
+import { esc, icon, index, copyButton, localTime, dateLabel, legTitle, voucherButton, voucherSlot, item, MODE_LABEL } from './ui.js';
 import { setChecked, setPaid, setMemo, memoOf, paidSet, resetAll } from './state.js';
 import { searchAll } from './core/search.js';
-import { viewNow } from './views/now.js';
-import { viewDays } from './views/days.js';
+import { viewNow, nowTitle } from './views/now.js';
+import { viewDays, guideList } from './views/days.js';
+import { viewMore, viewGuides, viewStays } from './views/more.js';
 import { viewBookings, viewMoves, viewVouchers } from './views/bookings.js';
 import { viewMoney, calc, calcResult, resetCalc } from './views/money.js';
 import { viewCheck } from './views/check.js';
 import { viewSettings } from './views/settings.js';
-import { setupPlayer, playPlace, stop as stopAudio, nowPlaying, audioStatus, downloadAll } from './audio.js';
+import { setupPlayer, playPlace, stop as stopAudio, nowPlaying, audioStatus, downloadAll, collapsePlayer } from './audio.js';
 
 const $ = (id) => document.getElementById(id);
 
+// 예약: #/vouchers(=#/bookings, 티켓 먼저) · #/moves · #/bookings/all|<예약 ID>|grp-<종류>(전체). 준비·설정·가이드·숙소는 더보기 아래
 const ROUTES = {
-  now: { title: '지금', tab: 'now', render: (ctx) => viewNow(ctx) },
+  now: { title: '오늘', tab: 'now', render: (ctx) => viewNow(ctx) },
   days: { title: '일정', tab: 'days', render: (ctx, arg) => viewDays(ctx, arg) },
-  bookings: { title: '예약', tab: 'bookings', render: (ctx) => viewBookings(ctx) },
-  vouchers: { title: '바우처', tab: 'bookings', render: viewVouchers },
-  moves: { title: '이동', tab: 'bookings', render: (ctx) => viewMoves(ctx) },
-  money: { title: '낼 돈', tab: 'money', render: (ctx) => viewMoney(ctx) },
-  check: { title: '준비', tab: 'check', render: viewCheck },
-  settings: { title: '설정', tab: null, render: (ctx) => viewSettings(ctx) },
+  bookings: { title: '예약', tab: 'bookings', render: (ctx, arg) => (arg ? viewBookings(ctx) : viewVouchers(ctx)) },
+  vouchers: { title: '예약', tab: 'bookings', render: viewVouchers },
+  moves: { title: '예약', tab: 'bookings', render: (ctx) => viewMoves(ctx) },
+  money: { title: '비용', tab: 'money', render: (ctx) => viewMoney(ctx) },
+  more: { title: '더보기', tab: 'more', render: viewMore },
+  guides: { title: '오디오 가이드', tab: 'more', back: '#/more', render: viewGuides },
+  stays: { title: '숙소 주소', tab: 'more', back: '#/more', render: viewStays },
+  check: { title: '준비', tab: 'more', back: '#/more', render: viewCheck },
+  settings: { title: '설정', tab: 'more', back: '#/more', render: (ctx) => viewSettings(ctx) },
 };
 
 let data = null;
@@ -50,6 +54,7 @@ function releaseVouchers() {
 let sheetKind = null;
 let sheetReturn = null;
 const BEHIND = ['.appbar', '#view', '.tabbar', '#player', '#update'];
+const lastCtx = () => ({ data, ix, nowMs: Date.now(), paid: paidSet(), openRows, openVouchers, nowPlaying: nowPlaying() });
 const closeBtn = '<button class="sheet__close" type="button" data-sheet-close aria-label="닫기">' + icon('close') + '</button>';
 
 function openSheet(kind, html, { paper = false, focus = null } = {}) {
@@ -66,6 +71,7 @@ function openSheet(kind, html, { paper = false, focus = null } = {}) {
 function closeSheet() {
   if (!sheetKind) return;
   sheetKind = null;
+  sheetGuide = null;
   $('sheet').hidden = true;
   $('sheet-panel').innerHTML = ''; // 이미지·대본·검색 결과를 화면에 남기지 않음
   document.body.classList.remove('sheet-open');
@@ -98,6 +104,52 @@ function showScript(p, t) {
   if (!t?.transcript) return;
   const paras = t.transcript.split(/\n{2,}/).map((x) => `<p>${esc(x.trim())}</p>`).join('');
   openSheet('script', `${sheetHead(t.title)}<div class="sheet__body script"><p class="note">${esc(p?.title ?? '')}${t.locationHint ? ` · ${esc(t.locationHint)}` : ''}</p>${paras}</div>`);
+}
+
+/** 장소 가이드 시트: 트랙을 누르면 시트를 닫고 펼친 재생 화면으로 */
+let sheetGuide = null;
+function guideBody(p) {
+  return `${sheetHead(p.title)}<div class="sheet__body"><p class="note">${p.tracks.filter((t) => t.file).length}편 · 동선 순서 · 들음 표시는 이 폰에만</p>${guideList(lastCtx(), p, p.tracks.filter((t) => t.file), { pending: true })}</div>`;
+}
+function showGuide(placeId) {
+  const p = data.audio.places.find((x) => x.id === placeId);
+  if (!p) return;
+  sheetGuide = p.id;
+  openSheet('guide', guideBody(p));
+}
+
+/** 구간 상세 시트: 출발·도착(현지 역명·시각), 편·좌석·승강장, 이 구간과 같은 날 다음 구간의 티켓, 그날 일정으로 */
+function showLegDetail(legId) {
+  const leg = ix.legs.get(legId);
+  if (!leg) return;
+  const b = ix.bookings.get(leg.bookingId);
+  const at = (e) => (e.atUtc ? `${dateLabel(e.local.slice(0, 10))} ${localTime(e.atUtc, e.tz)}` : '시각 미정');
+  const facts = [leg.service, leg.carrier, leg.coach ? `${leg.coach}호차` : null, leg.seat ? `좌석 ${leg.seat}` : null,
+    leg.from.terminal ? `출발 터미널 ${leg.from.terminal}` : null, leg.to.terminal ? `도착 터미널 ${leg.to.terminal}` : null,
+    leg.from.platform ? `승강장 ${leg.from.platform}(당일 전광판 확인)` : null].filter(Boolean).map(esc);
+  const date = leg.from.local?.slice(0, 10);
+  const later = data.legs.filter((l) => l !== leg && l.from.atUtc && leg.to.atUtc && l.from.atUtc >= leg.to.atUtc && l.from.local?.slice(0, 10) === date)
+    .sort((a, c) => a.from.atUtc - c.from.atUtc)[0];
+  const gap = later ? later.from.atUtc - leg.to.atUtc : null;
+  const lb = later ? ix.bookings.get(later.bookingId) : null;
+  const day = data.days.find((d) => d.date === date);
+  const ctx = lastCtx();
+  const ticket = (bk, label) => (bk?.voucher ? `<div class="links">${voucherButton(ctx, bk, label, '', 'btn btn--lg btn--block')}</div>${voucherSlot(ctx, bk)}` : '');
+  openSheet('leg', `${sheetHead(`${MODE_LABEL[leg.mode] ?? '이동'} 상세`)}
+    <div class="sheet__body">
+      <dl class="kv">
+        <dt>출발</dt><dd>${esc(leg.from.name ?? '')} · ${at(leg.from)}</dd>
+        <dt>도착</dt><dd>${esc(leg.to.name ?? '')} · ${at(leg.to)}${leg.to.tz !== leg.from.tz ? ' <small>도착지 현지 시각</small>' : ''}</dd>
+        ${leg.durationMin ? `<dt>소요</dt><dd>${formatDuration(leg.durationMin * 60000)}</dd>` : ''}
+        ${facts.length ? `<dt>정보</dt><dd>${facts.join(' · ')}</dd>` : ''}
+        <dt>상태</dt><dd>${leg.status === 'booked' ? '예약 완료' : '<span class="hot">미예약</span>'}${leg.ref ?? b?.ref ? ` · 예약 번호 ${copyButton(leg.ref ?? b.ref)}` : ''}</dd>
+      </dl>
+      ${ticket(b, '이번 승차권 보기')}
+      ${later ? `<h3 class="sheet__sub">다음 구간</h3>
+      <p class="note">${esc(legTitle(later, lb))} · ${at(later.from)} 출발${gap != null && gap <= 3 * 3600000 ? ` · 갈아타는 시간 ${formatDuration(gap)}(시간표 기준)` : ''}${later.status === 'booked' ? '' : ' · <span class="hot">미예약</span>'}</p>
+      ${lb && lb !== b ? ticket(lb, '다음 승차권 보기') : ''}` : ''}
+      ${day ? `<a class="btn btn--soft btn--lg btn--block" href="#/days/${esc(day.id)}" data-sheet-close>전체 일정 보기</a>` : ''}
+    </div>`);
 }
 
 const KIND_LABEL = { event: '일정', booking: '예약', audio: '오디오', check: '준비' };
@@ -185,13 +237,9 @@ function render(navigating = false) {
   for (const a of document.querySelectorAll('.tabbar__item')) {
     if (a.dataset.tab === r.tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
-  if (name === 'settings') $('settings-btn').setAttribute('aria-current', 'page'); else $('settings-btn').removeAttribute('aria-current');
-  $('appbar-title').textContent = r.title;
-  const nn = findNowNext(data.events, nowMs);
-  const tz = nn.current?.tz ?? (tripPhase(data, nowMs) === 'during' ? nn.next?.tz : null) ?? data.trip.homeTz;
-  const w = wallClock(nowMs, tz);
   const ctx = { data, ix, nowMs, paid: paidSet(), openRows, openVouchers, nowPlaying: nowPlaying() };
-  $('appbar-meta').textContent = `${w.m}월 ${w.d}일 ${w.time} ${tzLabel(ctx, tz)}`;
+  document.body.dataset.route = name;
+  $('appbar-title').innerHTML = r.back ? `<a class="appbar__back" href="${r.back}" aria-label="더보기로 돌아가기">${icon('chev', 'icon')}</a>${esc(r.title)}` : esc(name === 'now' ? nowTitle(ctx) : r.title);
   const dayScroll = navigating ? null : document.querySelector('.days')?.scrollLeft;
   $('view').innerHTML = r.render(ctx, arg);
   if (name === 'settings') showVersion();
@@ -232,26 +280,7 @@ function bindViewEvents() {
     if (key) { if (e.target.open) openRows.add(key); else openRows.delete(key); }
   }, true);
   view.addEventListener('click', async (e) => {
-    const v = e.target.closest('[data-voucher]');
-    if (v) return showVoucher(v);
-    const vf = e.target.closest('[data-voucher-full]');
-    if (vf) return showVoucherFull(vf.dataset.voucherFull);
-    const vh = e.target.closest('[data-voucher-hide]');
-    if (vh) {
-      const name = vh.dataset.voucherHide;
-      const had = openVouchers.get(name);
-      if (had) { URL.revokeObjectURL(had.url); openVouchers.delete(name); }
-      return render();
-    }
-    const cp = e.target.closest('[data-copy]');
-    if (cp) return copyFrom(cp);
-    const tx = e.target.closest('[data-taxi-card]');
-    if (tx) return showTaxi(tx.dataset.taxiCard);
-    const sc = e.target.closest('[data-script-track]');
-    if (sc) {
-      const p = data.audio.places.find((x) => x.id === sc.dataset.scriptPlace);
-      return showScript(p, p?.tracks.find((t) => t.id === sc.dataset.scriptTrack));
-    }
+    if (sharedClick(e)) return;
     const fx = e.target.closest('[data-fx-cur], [data-fx-dir], [data-fx-clear]');
     if (fx) {
       if (fx.dataset.fxCur) calc.cur = fx.dataset.fxCur;
@@ -259,16 +288,6 @@ function bindViewEvents() {
       if ('fxClear' in fx.dataset) calc.input = '';
       render();
       if (!('fxCur' in fx.dataset)) $('fx-in')?.focus();
-      return;
-    }
-    const tr = e.target.closest('[data-play-place]');
-    if (tr) {
-      const p = data.audio.places.find((x) => x.id === tr.dataset.playPlace);
-      const np = nowPlaying();
-      if (p && np && np.placeId === p.id && np.trackId === p.tracks.filter((t) => t.file)[Number(tr.dataset.playIndex)]?.id) {
-        const el = document.getElementById('audio');
-        if (el.paused) el.play().catch(() => {}); else el.pause(); // 같은 트랙을 다시 누르면 재생/일시정지
-      } else if (p) playPlace(p, Number(tr.dataset.playIndex));
       return;
     }
     const a = e.target.closest('[data-action]');
@@ -290,6 +309,49 @@ function bindViewEvents() {
   });
 }
 
+/** 화면과 시트 모두에서 쓰는 조작: 바우처·복사·택시 주소·대본·가이드·구간 상세·트랙 재생. 처리했으면 true */
+function sharedClick(e) {
+  const t = e.target;
+  const v = t.closest('[data-voucher]');
+  if (v) { showVoucher(v); return true; }
+  const vf = t.closest('[data-voucher-full]');
+  if (vf) { showVoucherFull(vf.dataset.voucherFull); return true; }
+  const vh = t.closest('[data-voucher-hide]');
+  if (vh) {
+    const had = openVouchers.get(vh.dataset.voucherHide);
+    if (had) { URL.revokeObjectURL(had.url); openVouchers.delete(vh.dataset.voucherHide); }
+    if (sheetKind === 'leg') closeSheet();
+    render(); return true;
+  }
+  const cp = t.closest('[data-copy]');
+  if (cp) { copyFrom(cp); return true; }
+  const tx = t.closest('[data-taxi-card]');
+  if (tx) { showTaxi(tx.dataset.taxiCard); return true; }
+  const sc = t.closest('[data-script-track]');
+  if (sc) {
+    const p = data.audio.places.find((x) => x.id === sc.dataset.scriptPlace);
+    showScript(p, p?.tracks.find((x) => x.id === sc.dataset.scriptTrack)); return true;
+  }
+  const gp = t.closest('[data-guide-place]');
+  if (gp) { showGuide(gp.dataset.guidePlace); return true; }
+  const ld = t.closest('[data-leg-detail]');
+  if (ld) { showLegDetail(ld.dataset.legDetail); return true; }
+  const tr = t.closest('[data-play-place]');
+  if (tr) {
+    const p = data.audio.places.find((x) => x.id === tr.dataset.playPlace);
+    const i = Number(tr.dataset.playIndex);
+    const np = nowPlaying();
+    const fromSheet = !!t.closest('#sheet');
+    if (fromSheet) closeSheet();
+    if (p && np && np.placeId === p.id && np.trackId === p.tracks.filter((x) => x.file)[i]?.id) {
+      const el = document.getElementById('audio');
+      if (el.paused) el.play().catch(() => {}); else el.pause(); // 같은 트랙을 다시 누르면 재생/일시정지
+    } else if (p) playPlace(p, i, { expand: fromSheet });
+    return true;
+  }
+  return false;
+}
+
 async function showVoucher(btn) {
   const name = btn.dataset.voucher;
   const type = btn.dataset.type;
@@ -301,6 +363,7 @@ async function showVoucher(btn) {
     const had = openVouchers.get(name);
     if (had) { URL.revokeObjectURL(url); url = had.url; } // 다시 그린 버튼으로 두 번 요청된 경우: 먼저 연 Blob 하나만 유지
     else openVouchers.set(name, { url, type });
+    if (type.startsWith('image/') && btn.closest('#sheet')) return showVoucherFull(name); // 시트 안(구간 상세)에서 연 이미지는 바로 크게
     // 이미지는 화면 안에, 그 밖(PDF)은 "바우처 열기" 링크로 표시(다시 그려도 유지).
     // 복호화가 늦어 사용자 동작이 만료되면 새 창이 막힐 수 있어서, 아직 활성일 때만 바로 연다(빈 창을 미리 열지 않음)
     if (!type.startsWith('image/') && navigator.userActivation?.isActive !== false) window.open(url, '_blank', 'noopener');
@@ -308,7 +371,7 @@ async function showVoucher(btn) {
   } catch (err) {
     if (token !== session || locked) return;
     // 예약·이동 꼬리표, 펼친 일정 행, 지금 카드 어디서 눌렀든 같은 범위의 그 바우처 자리에 오류 표시
-    const scope = btn.closest('.tag, .board__more, .now, .ticket') ?? $('view');
+    const scope = btn.closest('.tag, .board__more, .card, .tix, .sheet__body') ?? $('view');
     const slot = [...scope.querySelectorAll('[data-voucher-slot]')].find((x) => x.dataset.voucherSlot === btn.dataset.voucher);
     if (slot) { slot.innerHTML = `<p class="lock__error">${esc(err.message ?? '바우처를 열지 못했어요')}</p>`; slot.hidden = false; }
   } finally {
@@ -407,20 +470,27 @@ function boot(d) {
   if (booted) return;
   booted = true;
   bindViewEvents();
-  setupPlayer({ changed: () => { if (!locked && !typing()) render(); }, script: (p, t) => { if (!locked) showScript(p, t); } });
+  setupPlayer({
+    changed: () => {
+      if (locked) return;
+      if (!typing()) render();
+      if (sheetKind === 'guide') { const p = data.audio.places.find((x) => x.id === sheetGuide); if (p) $('sheet-panel').innerHTML = guideBody(p); }
+    },
+    script: (p, t) => { if (!locked) showScript(p, t); },
+  });
   addEventListener('pagehide', releaseVouchers);
   addEventListener('hashchange', () => { if (locked) return; render(true); $('view').focus({ preventScroll: true }); afterNavigate(); });
   $('search-btn').addEventListener('click', openSearch);
   const sheet = $('sheet');
   sheet.addEventListener('click', (e) => {
+    if (e.target === sheet) return closeSheet(); // 바깥(어두운 면) 누르면 닫기
     if (e.target.closest('[data-sheet-close]')) return closeSheet();
-    const cp = e.target.closest('[data-copy]');
-    if (cp) return copyFrom(cp);
     const g = e.target.closest('[data-go]');
     if (g) return go(g);
+    sharedClick(e);
   });
   sheet.addEventListener('input', (e) => { if (e.target.id === 'search-in') { searchQuery = e.target.value; $('search-out').innerHTML = searchResults(); } });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheetKind) closeSheet(); });
+  document.addEventListener('keydown', (e) => { if (e.key !== 'Escape') return; if (sheetKind) closeSheet(); else collapsePlayer(); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !typing()) render(); });
   setInterval(() => { if (!sheetKind && !typing()) render(); }, 30 * 1000);
 }
@@ -430,7 +500,7 @@ function showLock(reason) {
   locked = true;
   document.body.classList.add('locked');
   $('appbar-title').textContent = '일정';
-  $('appbar-meta').textContent = '';
+  document.body.dataset.route = 'lock';
   const changed = reason === 'changed';
   $('view').innerHTML = `
   <form class="tag lock" data-state="plan" id="lock" novalidate>
@@ -487,7 +557,27 @@ function showError(err) {
   $('relock').onclick = () => lockApp('first');
 }
 
+// ── 테마: 시스템 설정이 기본. 해·달 버튼은 이 세션에서만 바꾼다(저장하지 않음, 잠가도 데이터와 무관) ──
+const THEME_COLOR = { light: '#f8f8f3', dark: '#101e21' };
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+const themeNow = () => document.documentElement.dataset.theme ?? (systemDark.matches ? 'dark' : 'light');
+function showThemeButton() {
+  const dark = themeNow() === 'dark';
+  const btn = $('theme-btn');
+  btn.innerHTML = icon(dark ? 'sun' : 'moon');
+  btn.setAttribute('aria-label', dark ? '밝은 화면으로 바꾸기' : '어두운 화면으로 바꾸기');
+}
+function toggleTheme() {
+  const next = themeNow() === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  for (const m of document.querySelectorAll('meta[name="theme-color"]')) m.content = THEME_COLOR[next];
+  showThemeButton();
+}
+
 async function start() {
+  $('theme-btn').addEventListener('click', toggleTheme);
+  systemDark.addEventListener('change', showThemeButton);
+  showThemeButton();
   setupServiceWorker({ banner: $('update'), button: $('update-btn') });
   try {
     boot(await openWithStoredKey());

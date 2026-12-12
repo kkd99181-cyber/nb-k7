@@ -44,6 +44,20 @@ export function dateLabel(date, weekday) {
   const [, m, d] = date.split('-').map(Number);
   return `${m}.${d}${weekday ? ` (${weekday})` : ''}`;
 }
+/** "2027-02-15", "월" → "2월 15일 월요일" */
+export function longDate(date, weekday) {
+  const [, m, d] = date.split('-').map(Number);
+  return `${m}월 ${d}일${weekday ? ` ${weekday}요일` : ''}`;
+}
+
+/**
+ * 목록 한 줄(아이콘 타일 · 제목 · 보조 줄 · 끝 표시 · 꺾쇠). href가 있으면 링크, attrs가 있으면 버튼.
+ * 값은 호출부에서 이스케이프한 HTML을 넘긴다(title·sub는 여기서 다시 이스케이프하지 않음).
+ */
+export function item({ href = null, attrs = '', tile = null, title, sub = '', tail = '', chev = true, cls = '' }) {
+  const body = `${tile ? `<span class="tile">${icon(tile)}</span>` : ''}<span class="item__main"><b class="item__title">${title}</b>${sub ? `<span class="item__sub">${sub}</span>` : ''}</span>${tail}${chev ? icon('chev', 'icon item__chev') : ''}`;
+  return href ? `<a class="item${cls ? ` ${cls}` : ''}" href="${esc(href)}">${body}</a>` : `<button class="item${cls ? ` ${cls}` : ''}" type="button" ${attrs}>${body}</button>`;
+}
 
 /** 원래 통화 + 원화 환산(임시 환율이면 '임시') */
 export function money(ctx, minor, currency) {
@@ -129,14 +143,14 @@ export function linksOf(contact) {
  * 바우처 버튼: 열기 전엔 [바우처 보기], PDF 등은 복호화 뒤 Blob 링크(새 창이 막혔거나 늦어도 바로 누를 수 있게),
  * 이미지는 슬롯에 바로 보이므로 버튼 없음. 예약·이동·일정·지금 화면이 같이 쓴다.
  */
-export function voucherButton(ctx, b, label = '바우처 보기', name = '') {
+export function voucherButton(ctx, b, label = '바우처 보기', name = '', cls = 'btn btn--sm') {
   if (!b?.voucher) return '';
   const shown = ctx.openVouchers?.get(b.voucher);
   if (shown?.type.startsWith('image/')) return '';
   const accessible = name ? ` aria-label="${esc(name)}"` : '';
   return shown
-    ? `<a class="btn btn--sm"${accessible} href="${esc(shown.url)}" target="_blank" rel="noopener" data-voucher-link="${esc(b.voucher)}">${icon('file', 'icon icon--sm')}${esc(label === '바우처 보기' ? '바우처 열기' : label)}</a>`
-    : `<button class="btn btn--sm" type="button"${accessible} data-voucher="${esc(b.voucher)}" data-type="${esc(b.voucherType ?? '')}">${icon('file', 'icon icon--sm')}${esc(label)}</button>`;
+    ? `<a class="${cls}"${accessible} href="${esc(shown.url)}" target="_blank" rel="noopener" data-voucher-link="${esc(b.voucher)}">${icon('ticket', 'icon icon--sm')}${esc(label === '바우처 보기' ? '바우처 열기' : label)}</a>`
+    : `<button class="${cls}" type="button"${accessible} data-voucher="${esc(b.voucher)}" data-type="${esc(b.voucherType ?? '')}">${icon('ticket', 'icon icon--sm')}${esc(label)}</button>`;
 }
 
 /** 바우처 자리: 연 이미지는 화면 안에 표시하고 [크게 보기]·[숨기기]. 오류 문구도 여기에 넣는다 */

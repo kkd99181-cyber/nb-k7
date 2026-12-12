@@ -3,6 +3,7 @@
 // - 캐시 이름은 서비스 워커와 같은 규칙(`trip:<경로>:audio`). 앱 갱신으로 지워지지 않고, 같은 공개 이름이면 다시 받지 않는다.
 import { decryptAsset, verifyAsset } from './data.js';
 import { formatLength as fmt } from './ui.js';
+import { scene } from './art.js';
 import { isHeard, setHeard } from './state.js';
 
 const audio = () => document.getElementById('audio');
@@ -18,6 +19,7 @@ let onChange = () => {};
 let onScript = () => {};
 const RATES = [1, 1.15, 1.25];
 let rate = 1;          // 재생 속도: 트랙을 바꿔도 유지
+let expanded = false;  // 접힌 미니 막대 ↔ 펼친 재생 화면(일정을 가리지 않게 기본은 접힘)
 
 export const nowPlaying = () => (index >= 0 ? { placeId: place?.id, trackId: queue[index]?.id, playing: !audio().paused } : null);
 
@@ -79,13 +81,15 @@ async function load(i, autoplay = true) {
     renderBar();
   } catch (err) {
     if (my !== token) return;
-    renderBar('error', err.message ?? '재생하지 못했어요');
+    // 네트워크 실패(브라우저 영문 메시지)는 한국어 안내로
+    renderBar('error', /[가-힣]/.test(err?.message ?? '') ? err.message : '받지 못했어요. 연결을 확인하고 다시 시도하세요');
   }
 }
 
-/** 장소의 트랙 재생 시작 */
-export function playPlace(p, trackIndex = 0) {
+/** 장소의 트랙 재생 시작. expand: 펼친 재생 화면으로 열기 */
+export function playPlace(p, trackIndex = 0, { expand = false } = {}) {
   place = p;
+  if (expand) expanded = true;
   queue = p.tracks.filter((t) => t.file);
   return load(Math.min(trackIndex, queue.length - 1));
 }
@@ -123,6 +127,14 @@ export function toggle() {
   if (el.paused) el.play().catch(() => {}); else el.pause();
 }
 
+/** 펼친 재생 화면 접기(Esc·접기 버튼) */
+export function collapsePlayer() {
+  if (!expanded || index < 0) return;
+  expanded = false;
+  renderBar();
+  bar().querySelector('[data-p="expand"]')?.focus({ preventScroll: true });
+}
+
 /** 재생 막대 닫기·잠금: 재생 중지, Blob 해제, 진행 중 작업 무효화 */
 export function stop() {
   token++;
@@ -131,7 +143,7 @@ export function stop() {
   el.removeAttribute('src');
   el.load();
   releaseUrl();
-  queue = []; place = null; index = -1;
+  queue = []; place = null; index = -1; expanded = false;
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = null;
     try { navigator.mediaSession.playbackState = 'none'; } catch { /* 일부 브라우저 미지원 */ }
@@ -175,35 +187,53 @@ function renderBar(state = null, message = '') {
   const b = bar();
   const t = queue[index];
   document.body.classList.toggle('has-player', !!t);
+  document.body.classList.toggle('player-open', !!t && expanded);
+  b.classList.toggle('player--open', !!t && expanded);
   if (!t) { b.hidden = true; b.innerHTML = ''; onChange(); return; }
   b.hidden = false;
   const playing = !el.paused;
-  const rateLabel = `${rate}×`;
+  const sub = state === 'loading' ? '여는 중' : state === 'error' ? `<span class="lock__error">${esc(message)}</span>` : `${esc(place?.title ?? '')} · ${index + 1}/${queue.length}${t.locationHint ? ` · ${esc(t.locationHint)}` : ''}`;
+  const main = state === 'error'
+    ? `<button class="player__btn player__btn--main" type="button" data-p="retry" aria-label="다시 시도">${ico('retry')}</button>`
+    : `<button class="player__btn player__btn--main" type="button" data-p="toggle" aria-label="${playing ? '일시정지' : '재생'}" ${state === 'loading' ? 'disabled' : ''}>${ico(playing ? 'pause' : 'play')}</button>`;
+  const known = Number.isFinite(el.duration);
+  if (!expanded) {
+    b.innerHTML = `
+    <div class="mini">
+      <button class="mini__info" type="button" data-p="expand" aria-label="${esc(t.title)}, 재생 화면 펼치기">${ico('headphones')}<span class="mini__text"><span class="mini__title">${esc(t.title)}</span><span class="mini__sub">${sub}</span></span></button>
+      ${main}
+      <button class="player__btn" type="button" data-p="close" aria-label="재생 막대 닫기">${ico('close')}</button>
+      <span class="mini__bar" aria-hidden="true"><i id="p-mini" style="width:${known && el.duration ? (el.currentTime / el.duration) * 100 : 0}%"></i></span>
+    </div>`;
+    onChange();
+    return;
+  }
   b.innerHTML = `
     <div class="player__head">
-      <div class="player__info">
-        <p class="player__title">${esc(t.title)}</p>
-        <p class="player__sub">${state === 'loading' ? '여는 중' : state === 'error' ? `<span class="lock__error">${esc(message)}</span>` : `${esc(place?.title ?? '')} · ${index + 1}/${queue.length}${t.locationHint ? ` · ${esc(t.locationHint)}` : ''}`}</p>
+      <h2 class="player__heading">오디오 가이드</h2>
+      <button class="player__btn" type="button" data-p="collapse" aria-label="재생 화면 접기">${ico('close')}</button>
+    </div>
+    <div class="player__card">
+      ${scene('city', 'art player__art')}
+      <p class="player__title">${esc(t.title)}</p>
+      <p class="player__sub">${sub}</p>
+      <div class="player__seek">
+        <input type="range" id="p-seek" min="0" max="${known ? el.duration : 0}" step="0.1" value="${el.currentTime || 0}" aria-label="재생 위치" ${known ? '' : 'disabled'}>
+        <span class="player__times"><span class="player__time" id="p-cur">${fmt(el.currentTime)}</span><span class="player__time" id="p-dur">${fmt(el.duration)}</span></span>
       </div>
-      <div class="player__tools">
-        ${t.transcript ? `<button class="player__btn player__btn--sm" type="button" data-p="script" aria-label="대본 보기">${ico('text')}</button>` : ''}
-        <button class="player__btn player__btn--sm player__rate" type="button" data-p="rate" aria-label="재생 속도 ${rate}배, 눌러서 바꾸기">${rateLabel}</button>
-        <button class="player__btn player__btn--sm" type="button" data-p="close" aria-label="재생 막대 닫기">${ico('close')}</button>
+      <div class="player__ctrls">
+        <button class="player__btn" type="button" data-p="prev" aria-label="이전 트랙">${ico('prev')}</button>
+        <button class="player__btn player__btn--soft" type="button" data-p="back10" aria-label="10초 뒤로" ${known ? '' : 'disabled'}>${ico('back10')}</button>
+        ${main}
+        <button class="player__btn player__btn--soft" type="button" data-p="fwd10" aria-label="10초 앞으로" ${known ? '' : 'disabled'}>${ico('fwd10')}</button>
+        <button class="player__btn" type="button" data-p="next" aria-label="다음 트랙" ${index >= queue.length - 1 ? 'disabled' : ''}>${ico('next')}</button>
       </div>
     </div>
-    <div class="player__seek">
-      <span class="player__time" id="p-cur">${fmt(el.currentTime)}</span>
-      <input type="range" id="p-seek" min="0" max="${Number.isFinite(el.duration) ? el.duration : 0}" step="0.1" value="${el.currentTime || 0}" aria-label="재생 위치" ${Number.isFinite(el.duration) ? '' : 'disabled'}>
-      <span class="player__time" id="p-dur">${fmt(el.duration)}</span>
-    </div>
-    <div class="player__ctrls">
-      <button class="player__btn" type="button" data-p="back10" aria-label="10초 뒤로" ${Number.isFinite(el.duration) ? '' : 'disabled'}>${ico('back10')}</button>
-      <button class="player__btn" type="button" data-p="prev" aria-label="이전 트랙">${ico('prev')}</button>
-      ${state === 'error'
-        ? `<button class="player__btn player__btn--main" type="button" data-p="retry" aria-label="다시 시도">${ico('retry')}</button>`
-        : `<button class="player__btn player__btn--main" type="button" data-p="toggle" aria-label="${playing ? '일시정지' : '재생'}" ${state === 'loading' ? 'disabled' : ''}>${ico(playing ? 'pause' : 'play')}</button>`}
-      <button class="player__btn" type="button" data-p="next" aria-label="다음 트랙" ${index >= queue.length - 1 ? 'disabled' : ''}>${ico('next')}</button>
-      <button class="player__btn" type="button" data-p="fwd10" aria-label="10초 앞으로" ${Number.isFinite(el.duration) ? '' : 'disabled'}>${ico('fwd10')}</button>
+    <div class="player__tools">
+      ${t.transcript ? `<button class="player__tool" type="button" data-p="script">${ico('text')}대본</button>` : ''}
+      <button class="player__tool player__rate" type="button" data-p="rate" aria-label="재생 속도 ${rate}배, 눌러서 바꾸기">${rate}×</button>
+      <button class="player__tool" type="button" data-p="collapse">접기</button>
+      <button class="player__tool" type="button" data-p="close">닫기</button>
     </div>`;
   onChange();
 }
@@ -216,6 +246,8 @@ function tick() {
   if (seek && document.activeElement !== seek) { seek.max = Number.isFinite(el.duration) ? el.duration : 0; seek.value = el.currentTime; seek.disabled = !Number.isFinite(el.duration); }
   const dur = document.getElementById('p-dur');
   if (dur) dur.textContent = fmt(el.duration);
+  const mini = document.getElementById('p-mini');
+  if (mini) mini.style.width = `${Number.isFinite(el.duration) && el.duration ? (el.currentTime / el.duration) * 100 : 0}%`;
 }
 
 /** 한 번만: 공유 오디오 요소·막대 이벤트 연결. changed: 막대 상태가 바뀔 때(화면 목록의 재생 표시 갱신용), script: 대본 보기 */
@@ -239,6 +271,8 @@ export function setupPlayer({ changed, script } = {}) {
     if (a === 'fwd10') skip(10);
     if (a === 'rate') cycleRate();
     if (a === 'script' && queue[index]) onScript(place, queue[index]);
+    if (a === 'expand') { expanded = true; renderBar(); bar().querySelector('[data-p="collapse"]')?.focus({ preventScroll: true }); }
+    if (a === 'collapse') collapsePlayer();
   });
   bar().addEventListener('input', (e) => { if (e.target.id === 'p-seek') el.currentTime = Number(e.target.value); });
   bindMediaSession();

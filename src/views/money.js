@@ -60,13 +60,16 @@ export function viewMoney(ctx) {
   const krw = krwOf(ctx, s.totals);
   const missing = s.due.filter((p) => p.amountMinor == null).length;
   const cash = ctx.data.cashPlanning;
+  const krwText = krw != null && Object.keys(s.totals).some((c) => c !== 'KRW') ? `약 ${krw.toLocaleString('ko-KR')}원 · ` : '';
   return `
+  <article class="card money-hero" aria-label="남은 합계">
+    <p class="kicker">현지에서 낼 돈</p>
+    <p class="big">${moneyTotals(ctx, s.totals)}</p>
+    <p class="hero__sub">${krwText}${ctx.data.fx.confirmed ? '' : '임시 환율 · '}환율 기준 ${dateLabel(ctx.data.fx.asOf)}${missing ? ` · 금액 미확인 ${missing}건 제외` : ''}</p>
+  </article>
   <section class="section">
+    <div class="section__head"><h2 class="section__title">현장 결제 ${s.due.length}</h2><p class="section__aside">결제 후 눌러서 완료 표시</p></div>
     <div class="list">
-      <div class="total">
-        <span class="total__label">남은 합계</span>
-        <span class="total__value">${moneyTotals(ctx, s.totals)}<small>${krw != null && Object.keys(s.totals).some((c) => c !== 'KRW') ? `약 ${krw.toLocaleString('ko-KR')}원 · ` : ''}환율 기준 ${dateLabel(ctx.data.fx.asOf)}${missing ? ` · 금액 미확인 ${missing}건 제외` : ''}</small></span>
-      </div>
       ${s.due.length ? s.due.map((p) => checkRow(ctx, p, false)).join('') : '<p class="list__row note">현지에서 낼 돈이 없어요</p>'}
     </div>
     ${ctx.data.fx.confirmed ? '' : '<p class="note"><span class="flag">임시 환율</span> 원화 환산은 참고용이에요</p>'}
