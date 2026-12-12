@@ -1,4 +1,5 @@
 // 일정: 날짜 띠 + 그날 시간표(행을 펼치면 설명·티켓·길안내·연결 예약·가이드·메모) + 그날 메모(이동 동선·참고)
+import { dayMemoKey } from '../core/search.js';
 import { findNowNext, currentDayId, formatDuration } from '../core/now.js';
 import { esc, icon, chip, eventBadge, localTime, dateLabel, longDate, bookingBadgeOf, navButtons, formatLength, voucherBlock, dayShortLabel, legFrom } from '../ui.js';
 import { memoOf, isHeard } from '../state.js';
@@ -25,7 +26,7 @@ export function guideList(ctx, guide, tracks, { pending = false } = {}) {
 }
 
 /** 출발 구간 행의 보조 줄: 도착 시각(날짜가 바뀌면 날짜도), 같은 날 앞 구간에서 갈아타는 간격(시간표 기준) */
-function legHint(ctx, ev, events) {
+function legHint(ctx, ev, events, arrival) {
   if (ev.legRole !== 'depart') return '';
   const leg = ctx.ix.legs.get(ev.legIds[0]);
   if (!leg?.to.atUtc) return '';
@@ -35,7 +36,9 @@ function legHint(ctx, ev, events) {
     .filter((l) => l?.to.atUtc && l.from.atUtc && leg.from.atUtc && l.to.atUtc <= leg.from.atUtc)
     .sort((a, b) => b.to.atUtc - a.to.atUtc)[0];
   const gap = prev ? leg.from.atUtc - prev.to.atUtc : null;
-  if (gap != null && gap <= 3 * 3600000) parts.push(`환승 ${formatDuration(gap)}(시간표 기준)`);
+  if (prev !== arrival && gap != null && gap <= 3 * 3600000) {
+    parts.push(`환승 ${formatDuration(gap)}${arrival ? '' : '(시간표 기준)'}`);
+  }
   return parts.join(' · ');
 }
 
@@ -43,7 +46,7 @@ function legHint(ctx, ev, events) {
 const depFrom = (ctx, ev) => (ev.legRole === 'depart' ? legFrom(ctx.ix.legs.get(ev.legIds[0])) : null);
 
 /** 하루 시간표. details=true면 행을 펼쳐 메모까지 */
-export function board(ctx, day, { details, pick = null, limit = null }) {
+export function board(ctx, day, { details, pick = null, limit = null, connection = null }) {
   const live = findNowNext(ctx.data.events, ctx.nowMs).current; // 진행 중 행은 하나만
   const all = ctx.ix.eventsByDay.get(day.id) ?? [];
   if (!all.length) return '<p class="empty">이날은 아직 일정이 없어요</p>';
@@ -63,20 +66,22 @@ export function board(ctx, day, { details, pick = null, limit = null }) {
     const tracks = guide?.tracks.filter((t) => t.file) ?? [];
     const bookings = ev.bookingIds.map((id) => ctx.ix.bookings.get(id)).filter(Boolean);
     const ticket = bookings.some((b) => b.voucher);
-    const hint = legHint(ctx, ev, all);
+    const leg = connection && ev.legRole === 'depart' ? ctx.ix.legs.get(ev.legIds[0]) : null;
+    const heading = leg?.mode === 'train' && leg.to.name ? `${leg.to.name}행` : null;
+    const hint = legHint(ctx, ev, all, connection?.leg);
     const chips = [
       when === 'now' ? '<span class="chip chip--live">진행 중</span>' : '',
-      badge.state !== 'plan' ? chip(badge) : '',
-      ticket ? '<span class="chip chip--quiet">티켓</span>' : '',
-      tracks.length ? `<span class="chip chip--quiet">가이드 ${tracks.length}</span>` : '',
+      badge.state !== 'plan' && !(heading && ticket && badge.state === 'booked') ? chip(badge) : '',
+      ticket && !(heading && hint) ? '<span class="chip chip--quiet">티켓</span>' : '',
+      tracks.length ? `<span class="chip chip--quiet">가이드 ${tracks.length}편</span>` : '',
       memo ? '<span class="chip chip--quiet">메모</span>' : '',
     ].join('');
     const head = `
       <p class="board__time">${esc(main)}${sub ? `<small>${esc(sub)}</small>` : ''}${tz}</p>
       <span class="board__mark" aria-hidden="true"></span>
       <div class="board__main">
-        <p class="board__title">${when === 'now' ? '<span class="sr-only">진행 중 </span>' : ''}${esc(ev.title)}</p>
-        ${hint ? `<p class="board__hint">${esc(hint)}</p>` : ''}
+        <p class="board__title">${when === 'now' ? '<span class="sr-only">진행 중 </span>' : ''}${esc(heading ?? ev.title)}</p>
+        ${hint ? `<p class="board__hint">${heading && ticket ? '티켓 · ' : ''}${esc(hint)}</p>` : ''}
         ${ev.detail && !details ? `<p class="board__detail">${esc(ev.detail)}</p>` : ''}
         ${chips ? `<p class="board__chips">${chips}</p>` : ''}
       </div>`;
@@ -87,6 +92,7 @@ export function board(ctx, day, { details, pick = null, limit = null }) {
       <details data-row="${ev.key}"${open}>
         <summary>${head}${icon('chev', 'icon board__chev')}</summary>
         <div class="board__more">
+          ${heading ? `<p class="board__title">${esc(ev.title)}</p>` : ''}
           ${ev.detail ? `<p class="board__detail">${esc(ev.detail)}</p>` : ''}
           ${voucherBlock(ctx, bookings)}
           ${ev.stops.map((s) => navButtons(s, ev.kind, s.name, { small: true })).join('')}
@@ -101,7 +107,19 @@ export function board(ctx, day, { details, pick = null, limit = null }) {
       </details>
     </li>`;
   });
-  return `<ol class="board" aria-label="${esc(day.title)} 일정">${rows.join('')}</ol>`;
+  if (connection) {
+    const { leg, gap } = connection;
+    rows.unshift(`<li class="board__row board__row--details">
+      <button class="board__arrival" type="button" data-leg-detail="${esc(leg.id)}">
+        <span class="board__time">${localTime(leg.to.atUtc, leg.to.tz)}</span>
+        <span class="board__mark" aria-hidden="true"></span>
+        <span class="board__main"><span class="board__title">${esc(leg.to.name)} 도착</span>
+        <span class="board__detail">환승 시간 ${formatDuration(gap)} · 시간표 기준</span></span>
+        ${icon('chev', 'icon board__chev')}
+      </button>
+    </li>`);
+  }
+  return `<ol class="board${connection ? ' board--transfer' : ''}" aria-label="${esc(day.title)} 일정">${rows.join('')}</ol>`;
 }
 
 const NOTE_ICON = { '이동 동선': 'nav', 참고: 'text' };
@@ -114,7 +132,7 @@ export const dayNotes = (day) => (day.notes.length ? `${day.notes.map((n) => `
   </details>`).join('')}` : '');
 
 /** 날짜별 메모 키: 일정 행 키(e-…)와 겹치지 않게 day-YYYY-MM-DD. 저장은 기존 메모와 같은 방식(이 폰에만) */
-export const dayMemoKey = (day) => `day-${day.date}`;
+export { dayMemoKey };
 
 /** 오늘의 메모(접이식). 펼침 상태는 일정 행처럼 기억한다 */
 function dayMemo(ctx, day, today) {

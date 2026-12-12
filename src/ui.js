@@ -143,14 +143,14 @@ export function linksOf(contact) {
  * 바우처 버튼: 열기 전엔 [바우처 보기], PDF 등은 복호화 뒤 Blob 링크(새 창이 막혔거나 늦어도 바로 누를 수 있게),
  * 이미지는 슬롯에 바로 보이므로 버튼 없음. 예약·이동·일정·지금 화면이 같이 쓴다.
  */
-export function voucherButton(ctx, b, label = '바우처 보기', name = '', cls = 'btn btn--sm') {
+export function voucherButton(ctx, b, label = '바우처 보기', name = '', cls = 'btn btn--sm', glyph = 'ticket') {
   if (!b?.voucher) return '';
   const shown = ctx.openVouchers?.get(b.voucher);
   if (shown?.type.startsWith('image/')) return '';
   const accessible = name ? ` aria-label="${esc(name)}"` : '';
   return shown
-    ? `<a class="${cls}"${accessible} href="${esc(shown.url)}" target="_blank" rel="noopener" data-voucher-link="${esc(b.voucher)}">${icon('ticket', 'icon icon--sm')}${esc(label === '바우처 보기' ? '바우처 열기' : label)}</a>`
-    : `<button class="${cls}" type="button"${accessible} data-voucher="${esc(b.voucher)}" data-type="${esc(b.voucherType ?? '')}">${icon('ticket', 'icon icon--sm')}${esc(label)}</button>`;
+    ? `<a class="${cls}"${accessible} href="${esc(shown.url)}" target="_blank" rel="noopener" data-voucher-link="${esc(b.voucher)}">${icon(glyph, 'icon icon--sm')}${esc(label === '바우처 보기' ? '바우처 열기' : label)}</a>`
+    : `<button class="${cls}" type="button"${accessible} data-voucher="${esc(b.voucher)}" data-type="${esc(b.voucherType ?? '')}">${icon(glyph, 'icon icon--sm')}${esc(label)}</button>`;
 }
 
 /** 바우처 자리: 연 이미지는 화면 안에 표시하고 [크게 보기]·[숨기기]. 오류 문구도 여기에 넣는다 */

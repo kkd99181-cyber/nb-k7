@@ -22,7 +22,7 @@ export function viewMore(ctx) {
     </div>
   </section>
   <section class="section">
-    <h2 class="section__title">설정</h2>
+    <h2 class="section__title">이 기기</h2>
     <div class="items">${item({ href: '#/settings', tile: 'gear', title: '설정', sub: '업데이트 · 비밀번호 · 이 폰 기록' })}</div>
   </section>`;
 }

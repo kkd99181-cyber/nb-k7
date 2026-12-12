@@ -42,7 +42,7 @@ export function viewVouchers(ctx) {
     const lastLeg = ctx.ix.legs.get(b.legIds?.at(-1));
     const local = leg?.from.local ?? b.entryLocal;
     const date = local?.slice(0, 10) || b.date || b.checkIn;
-    const past = lastLeg?.to.atUtc ? lastLeg.to.atUtc < ctx.nowMs : (date ?? '9999') < today;
+    const past = lastLeg?.to.atUtc ? lastLeg.to.atUtc <= ctx.nowMs : (date ?? '9999') < today;
     return { b, date, time: local?.slice(11, 16) ?? '', past, leg };
   }).sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999') || (a.time || '99').localeCompare(b.time || '99'));
   if (!tickets.length) return `${segTabs('vouchers', ctx)}<p class="empty">등록된 티켓·바우처가 없어요</p>`;
@@ -51,20 +51,24 @@ export function viewVouchers(ctx) {
   const [first, ...rest] = live;
   const what = (t) => `${t.time ? `${t.time} ` : ''}${t.leg ? '출발' : t.b.kind === 'admission' ? '입장' : ''}`.trim();
   const weekday = (date) => ctx.data.days.find((d) => d.date === date)?.weekday;
+  const todayLabel = first?.leg
+    ? `${first.leg.from.atUtc && first.leg.from.atUtc <= ctx.nowMs ? '이동 중인' : '곧 타는'} ${MODE_LABEL[first.leg.mode] ?? '교통편'}`
+    : '오늘 사용하는 티켓';
   const row = (t) => `
       <li class="tix">
         <a class="tix__main" href="#/bookings/${esc(t.b.id)}">
           <span class="tix__date">${t.date ? `<b>${Number(t.date.slice(8))}</b>${weekday(t.date) ? `${weekday(t.date)}요일` : dateLabel(t.date)}` : '<b>—</b>미정'}</span>
-          <span class="item__main"><span class="item__title">${esc(t.b.title)}</span><span class="item__sub">${t.date ? `${dateLabel(t.date)} ` : ''}${esc(what(t))}</span></span>
+          <span class="item__main"><span class="item__title">${esc(t.b.title)}</span><span class="item__sub">${t.date && t.date.slice(0, 7) !== today.slice(0, 7) && weekday(t.date) ? `${dateLabel(t.date)} · ` : ''}${esc(what(t))}</span></span>
         </a>
-        ${voucherButton(ctx, t.b, '보기', `${t.b.title} ${TICKET_WORD[t.b.kind] ?? '티켓'} 보기`, 'btn btn--soft btn--sm')}
+        ${voucherButton(ctx, t.b, '', `${t.b.title} ${TICKET_WORD[t.b.kind] ?? '티켓'} 보기`, 'btn tix__open', TICKET_ICON[t.b.kind])}
         ${voucherSlot(ctx, t.b)}
       </li>`;
   const featured = first ? `
-    <p class="label">${first.date === today ? (first.leg ? '곧 타는 열차' : '오늘 사용하는 티켓') : first.date && first.date > today && tripPhase(ctx.data, ctx.nowMs) === 'before' ? '첫 티켓' : '다음 티켓'}</p>
+    <p class="label">${first.date === today ? (todayLabel) : first.date && first.date > today && tripPhase(ctx.data, ctx.nowMs) === 'before' ? '첫 티켓' : '다음 티켓'}</p>
     <article class="card ticket-card">
       <div class="ticket-card__top">
-        <p class="status">${icon(TICKET_ICON[first.b.kind] ?? 'ticket', 'icon icon--sm')}${TICKET_WORD[first.b.kind] ?? '티켓'}</p>
+        <div class="hero__top"><p class="status">${icon(TICKET_ICON[first.b.kind] ?? 'ticket', 'icon icon--sm')}${TICKET_WORD[first.b.kind] ?? '티켓'}</p>
+        <span class="saved" data-ticket-cache="${esc(first.b.voucher)}" hidden>${icon('cloud', 'icon icon--sm')}저장됨</span></div>
         <a class="ticket-card__title" href="#/bookings/${esc(first.b.id)}">${esc(first.b.title)}</a>
         <p class="hero__sub">${first.date ? longDate(first.date, weekday(first.date)) : '날짜 미정'}${what(first) ? ` · ${esc(what(first))}` : ''}</p>
       </div>
@@ -74,7 +78,7 @@ export function viewVouchers(ctx) {
   <section class="section" aria-label="티켓">
     ${featured}
     ${rest.length ? `<p class="label">다음 티켓</p><ul class="tixes">${rest.map(row).join('')}</ul>` : ''}
-    ${past.length ? `<details class="more-past"><summary class="btn btn--soft btn--block">사용일 지난 티켓 ${past.length}장</summary><ul class="tixes">${past.map(row).join('')}</ul></details>` : ''}
+    ${past.length ? `<details class="more-past" data-row="past-tickets"${ctx.openRows?.has('past-tickets') ? ' open' : ''}><summary class="btn btn--soft btn--block">사용일 지난 티켓 ${past.length}장</summary><ul class="tixes">${past.map(row).join('')}</ul></details>` : ''}
   </section>`;
 }
 

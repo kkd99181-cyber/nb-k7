@@ -2,7 +2,7 @@
 import { openWithStoredKey, openWithPassword, openAsset, clearKey, forgetKey, OpenError } from './data.js';
 import { setupServiceWorker } from './sw-client.js';
 import { formatDuration } from './core/now.js';
-import { esc, icon, index, copyButton, localTime, dateLabel, legTitle, voucherButton, voucherSlot, item, MODE_LABEL } from './ui.js';
+import { esc, icon, index, copyButton, localTime, dateLabel, legTitle, voucherButton, voucherSlot, item, MODE_LABEL, navButtons, legFrom } from './ui.js';
 import { setChecked, setPaid, setMemo, memoOf, paidSet, resetAll } from './state.js';
 import { searchAll } from './core/search.js';
 import { viewNow, nowTitle } from './views/now.js';
@@ -91,13 +91,14 @@ function showVoucherFull(name) {
 function showTaxi(id) {
   const b = ix.bookings.get(id);
   if (!b?.address) return;
-  openSheet('taxi', `${sheetHead('택시 기사님께 보여 주세요')}
+  openSheet('taxi', `${sheetHead('택시 주소')}
     <div class="sheet__body taxi">
       <p class="taxi__name">${esc(b.title)}</p>
       <p class="taxi__addr">${esc(b.address)}</p>
       ${b.contact?.phone ? `<p class="taxi__phone">${esc(b.contact.phone)}</p>` : ''}
       <div class="links">${copyButton(b.address, { label: '주소', mono: false })}</div>
-    </div>`, { paper: true });
+    </div>
+    <button type="button" class="btn btn--lg btn--block taxi__close" data-sheet-close>닫기</button>`, { paper: true });
 }
 
 function showScript(p, t) {
@@ -148,11 +149,12 @@ function showLegDetail(legId) {
       ${later ? `<h3 class="sheet__sub">다음 구간</h3>
       <p class="note">${esc(legTitle(later, lb))} · ${at(later.from)} 출발${gap != null && gap <= 3 * 3600000 ? ` · 갈아타는 시간 ${formatDuration(gap)}(시간표 기준)` : ''}${later.status === 'booked' ? '' : ' · <span class="hot">미예약</span>'}</p>
       ${lb && lb !== b ? ticket(lb, '다음 승차권 보기') : ''}` : ''}
-      ${day ? `<a class="btn btn--soft btn--lg btn--block" href="#/days/${esc(day.id)}" data-sheet-close>전체 일정 보기</a>` : ''}
+      ${legFrom(leg) ? navButtons(legFrom(leg), 'transit', '출발지 길안내', { small: true }) : ''}
+      ${day ? `<a class="btn btn--lg btn--block" href="#/days/${esc(day.id)}" data-sheet-close>전체 일정 보기</a>` : ''}
     </div>`);
 }
 
-const KIND_LABEL = { event: '일정', booking: '예약', audio: '오디오', check: '준비' };
+const KIND_LABEL = { event: '일정', memo: '메모', booking: '예약', audio: '오디오', check: '준비' };
 function searchResults() {
   if (!searchQuery.trim()) return '<p class="note">일정 · 예약 · 메모 · 오디오 가이드 · 준비 항목에서 찾아요</p>';
   const list = searchAll(data, searchQuery, memoOf);
@@ -163,7 +165,7 @@ function searchResults() {
 function openSearch() {
   if (locked || !data) return;
   openSheet('search', `<div class="sheet__bar"><h2 class="sr-only" id="sheet-title">검색</h2>
-    <label class="sheet__search"><span class="sr-only">검색어</span>${icon('search')}<input class="input" id="search-in" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="일정·예약·가이드 검색" value="${esc(searchQuery)}"></label>${closeBtn}</div>
+    <label class="sheet__search"><span class="sr-only">검색어</span>${icon('search')}<input class="input" id="search-in" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="일정·예약·가이드·메모 검색" value="${esc(searchQuery)}"></label>${closeBtn}</div>
     <div class="sheet__body" id="search-out" aria-live="polite">${searchResults()}</div>`, { focus: 'search-in' });
 }
 /** 검색 결과로 이동: 일정은 그날 화면에서 그 행을 펼쳐 보여 주고, 예약은 그 꼬리표로 */
@@ -243,6 +245,10 @@ function render(navigating = false) {
   const dayScroll = navigating ? null : document.querySelector('.days')?.scrollLeft;
   $('view').innerHTML = r.render(ctx, arg);
   if (name === 'settings') showVersion();
+  const saved = $('view').querySelector('[data-ticket-cache]');
+  if (saved && navigator.serviceWorker?.controller && globalThis.caches) {
+    caches.match(saved.dataset.ticketCache).then(hit => { saved.hidden = !hit?.ok; }).catch(() => {});
+  }
   if ($('audio-dl') || $('offline-ready')) showAudioStatus();
   if (name === 'days') {
     const selected = document.querySelector('.days__item[aria-selected="true"]');
@@ -356,18 +362,31 @@ async function showVoucher(btn) {
   const name = btn.dataset.voucher;
   const type = btn.dataset.type;
   const token = session;
+  const inSheet = !!btn.closest('#sheet');
   btn.disabled = true;
   try {
     let url = await openAsset(name, type);
-    if (token !== session || locked) { URL.revokeObjectURL(url); return; } // 그사이 잠금·화면 이동 → 버림
+    if (token !== session || locked || (inSheet && !btn.isConnected)) { URL.revokeObjectURL(url); return; } // 그사이 잠금·화면 이동 → 버림
     const had = openVouchers.get(name);
     if (had) { URL.revokeObjectURL(url); url = had.url; } // 다시 그린 버튼으로 두 번 요청된 경우: 먼저 연 Blob 하나만 유지
     else openVouchers.set(name, { url, type });
-    if (type.startsWith('image/') && btn.closest('#sheet')) return showVoucherFull(name); // 시트 안(구간 상세)에서 연 이미지는 바로 크게
+    if (inSheet) {
+      if (type.startsWith('image/')) return showVoucherFull(name);
+      // 시트는 render()로 갱신되지 않는다. 자동 열기가 막혀도 같은 자리에서 다시 탭할 수 있게 한다.
+      const link = document.createElement('a');
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.className = btn.className;
+      link.dataset.voucherLink = name;
+      link.append(...btn.childNodes);
+      btn.replaceWith(link);
+      link.focus({ preventScroll: true });
+    }
     // 이미지는 화면 안에, 그 밖(PDF)은 "바우처 열기" 링크로 표시(다시 그려도 유지).
     // 복호화가 늦어 사용자 동작이 만료되면 새 창이 막힐 수 있어서, 아직 활성일 때만 바로 연다(빈 창을 미리 열지 않음)
     if (!type.startsWith('image/') && navigator.userActivation?.isActive !== false) window.open(url, '_blank', 'noopener');
-    render();
+    if (!inSheet) render();
   } catch (err) {
     if (token !== session || locked) return;
     // 예약·이동 꼬리표, 펼친 일정 행, 지금 카드 어디서 눌렀든 같은 범위의 그 바우처 자리에 오류 표시
@@ -394,11 +413,12 @@ function offlineHtml(s, v) {
   const done = s.done ?? s.have;
   const audioAll = !s.count || done === s.count;
   const appReady = v.app && v.have === v.count;
-  return `
-    <div class="sum__row"><span class="sum__label">앱·바우처</span><span class="sum__value">${appReady ? `준비됨${v.count ? ` · 바우처 ${v.have}/${v.count}건` : ''}` : v.app ? `바우처 ${v.have}/${v.count}건` : '아직 설치 전'}</span></div>
-    ${s.count ? `<div class="sum__row"><span class="sum__label">오디오 가이드</span><span class="sum__value">${done}/${s.count}편 · ${kb(s.bytes ?? s.haveBytes)} / ${kb(s.total)}</span></div>` : ''}
-    ${appReady && audioAll ? '<p class="note"><b>모두 준비됨</b> · 비행기 모드에서도 쓸 수 있어요</p>'
-      : `${appReady ? '' : '<p class="note">와이파이에서 앱을 한 번 닫았다가 다시 열면 받아 둬요</p>'}${audioAll ? '' : `<button class="btn" type="button" data-action="audio-dl" ${downloading ? 'disabled' : ''}>${downloading ? '받는 중' : s.failed ? '다시 시도' : '오디오 전체 내려받기'}</button>`}`}`;
+  const tickets = appReady ? `바우처 ${v.have}장 저장됨` : v.app ? `바우처 ${v.have}/${v.count}장 저장됨` : '아직 설치 전';
+  const audio = `${s.count}편 중 ${done}편 저장됨 · ${kb(s.bytes ?? s.haveBytes)} / ${kb(s.total)}`;
+  return `${item({ href: '#/settings', tile: 'cloud', title: '앱과 티켓', sub: tickets })}
+    ${s.count ? item({ href: '#/guides', tile: 'headphones', title: '오디오 가이드', sub: audio }) : ''}
+    ${appReady && audioAll ? '<p class="note">비행기 모드에서도 쓸 수 있어요</p>'
+      : `${appReady ? '' : '<p class="note">와이파이에서 앱을 한 번 닫았다가 다시 열면 받아 둬요</p>'}${audioAll ? '' : `<button class="btn btn--soft btn--block" type="button" data-action="audio-dl" ${downloading ? 'disabled' : ''}>${downloading ? '받는 중' : s.failed ? '다시 시도' : '오디오 전체 내려받기'}</button>`}`}`;
 }
 
 const lastStatus = { audio: '', offline: '' }; // 다시 그릴 때 '확인 중'으로 깜박이지 않게 마지막 내용을 먼저 넣는다
